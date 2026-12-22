@@ -185,7 +185,7 @@ fun AssistantScreen() {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(devices, key = { it.address }) { device ->
                     val deviceName = try { device.name ?: "未命名蓝牙设备" } catch (_: SecurityException) { "蓝牙设备" }
-                    Card(Modifier.fillMaxWidth(), onClick = { connect(device) }) {
+                    Card(onClick = { connect(device) }, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp)) {
                             Text(deviceName, style = MaterialTheme.typography.titleSmall)
                             Text(device.address, style = MaterialTheme.typography.bodySmall)
