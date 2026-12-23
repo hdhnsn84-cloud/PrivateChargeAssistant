@@ -53,7 +53,7 @@ class MainActivity : Activity() {
     private var selected: BluetoothDevice? = null
     private lateinit var status: TextView
     private lateinit var chargeStateView: TextView
-    private lateinit var logView
+    private lateinit var logView: TextView
     private lateinit var scanButton: Button
     private lateinit var connectButton: Button
     private lateinit var startButton: Button
@@ -195,46 +195,171 @@ class MainActivity : Activity() {
         if (readInProgress) handler.postDelayed({ gatt?.let { readNextCharacteristic(it) } }, 180)
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun rounded(color: Int, radiusDp: Int = 18, strokeColor: Int? = null): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(radiusDp).toFloat()
+            if (strokeColor != null) setStroke(dp(1), strokeColor)
+        }
+
+    private fun sectionTitle(value: String): TextView = TextView(this).apply {
+        text = value
+        textSize = 16f
+        setTextColor(Color.rgb(25, 39, 58))
+        typeface = Typeface.DEFAULT_BOLD
+        setPadding(0, dp(8), 0, dp(10))
+    }
+
+    private fun styledButton(value: String, primary: Boolean = false): Button =
+        Button(this).apply {
+            text = value
+            textSize = 14f
+            isAllCaps = false
+            setTextColor(if (primary) Color.WHITE else Color.rgb(31, 55, 82))
+            background = rounded(if (primary) Color.rgb(27, 105, 190) else Color.rgb(232, 239, 247), 14)
+            minHeight = dp(48)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 24, 24, 18) }
-        root.addView(TextView(this).apply { text = "北汽私桩助手 · 手动控制实验版"; textSize = 23f })
-        status = TextView(this).apply { text = "未连接"; textSize = 16f; setPadding(0, 12, 0, 12) }
-        root.addView(status)
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(24))
+            setBackgroundColor(Color.rgb(243, 246, 250))
+        }
+        val pageScroll = ScrollView(this).apply { isFillViewport = true; addView(page) }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(Color.rgb(18, 43, 72), 22)
+            setPadding(dp(20), dp(22), dp(20), dp(22))
+        }
+        header.addView(TextView(this).apply {
+            text = "私桩助手"
+            textSize = 25f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+        })
+        header.addView(TextView(this).apply {
+            text = "北汽 BJA12B3 · 蓝牙控制与状态诊断"
+            textSize = 14f
+            setTextColor(Color.rgb(202, 218, 235))
+            setPadding(0, dp(5), 0, dp(12))
+        })
+        header.addView(TextView(this).apply {
+            text = "实验版本  |  手机需保持蓝牙连接"
+            textSize = 12f
+            setTextColor(Color.rgb(255, 221, 160))
+        })
+        page.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+
+        val stateCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(Color.WHITE, 18, Color.rgb(225, 232, 240))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        stateCard.addView(TextView(this).apply {
+            text = "设备连接"
+            textSize = 13f
+            setTextColor(Color.rgb(105, 121, 139))
+        })
+        status = TextView(this).apply {
+            text = "未连接"
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(31, 55, 82))
+            setPadding(0, dp(5), 0, dp(12))
+        }
+        stateCard.addView(status)
+        stateCard.addView(View(this).apply { setBackgroundColor(Color.rgb(232, 237, 243)) },
+            LinearLayout.LayoutParams(-1, dp(1)))
         chargeStateView = TextView(this).apply {
             text = "充电状态：等待读取"
-            textSize = 18f
-            setPadding(0, 0, 0, 12)
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(31, 55, 82))
+            setPadding(0, dp(12), 0, 0)
         }
-        root.addView(chargeStateView)
-        scanButton = Button(this).apply { text = "扫描附近充电桩"; setOnClickListener { ensurePermissionsAndScan() } }
-        connectButton = Button(this).apply { text = "连接选中的设备"; isEnabled = false; setOnClickListener { connectSelected() } }
-        root.addView(scanButton); root.addView(connectButton)
+        stateCard.addView(chargeStateView)
+        page.addView(stateCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+
+        val scanCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(Color.WHITE, 18, Color.rgb(225, 232, 240))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        scanCard.addView(sectionTitle("连接充电桩"))
+        scanButton = styledButton("扫描附近充电桩", true).apply { setOnClickListener { ensurePermissionsAndScan() } }
+        connectButton = styledButton("连接选中的设备").apply {
+            isEnabled = false
+            setOnClickListener { connectSelected() }
+        }
+        scanCard.addView(scanButton, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        scanCard.addView(connectButton, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        scanCard.addView(TextView(this).apply {
+            text = "附近蓝牙设备 · 点击设备后再连接"
+            textSize = 13f
+            setTextColor(Color.rgb(105, 121, 139))
+        })
         deviceAdapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, deviceLabels)
         deviceListView = ListView(this).apply {
             adapter = deviceAdapter
+            divider = null
             setOnItemClickListener { _, _, position, _ ->
                 val key = discoveredDevices.keys.elementAtOrNull(position)
                 selected = key?.let { discoveredDevices[it] }
                 connectButton.isEnabled = selected != null
-                selected?.let { status.text = "已选择：${it.address}" }
+                selected?.let { status.text = "已选择设备：" + it.address }
             }
         }
-        root.addView(TextView(this).apply { text = "附近蓝牙设备（点击一项选择连接）"; textSize = 14f })
-        root.addView(deviceListView, LinearLayout.LayoutParams(-1, (190 * resources.displayMetrics.density).toInt()))
-        root.addView(TextView(this).apply { text = "充电桩口令（不会预填抓包中的口令）" })
-        pinInput = EditText(this).apply { hint = "输入充电桩口令"; inputType = 2; isSingleLine = true }
-        root.addView(pinInput)
-        root.addView(TextView(this).apply { text = "设备编号" })
-        serialInput = EditText(this).apply { setText("736202603300270"); isSingleLine = true }
-        root.addView(serialInput)
-        startButton = Button(this).apply {
-            text = "开始充电（实验）"; isEnabled = false
+        scanCard.addView(deviceListView, LinearLayout.LayoutParams(-1, dp(170)))
+        page.addView(scanCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+
+        val controlCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(Color.WHITE, 18, Color.rgb(225, 232, 240))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        controlCard.addView(sectionTitle("充电控制"))
+        controlCard.addView(TextView(this).apply {
+            text = "充电桩口令"
+            textSize = 13f
+            setTextColor(Color.rgb(76, 94, 114))
+        })
+        pinInput = EditText(this).apply {
+            hint = "输入 4 位数字口令"
+            inputType = 2
+            isSingleLine = true
+            textSize = 16f
+            setPadding(dp(12), 0, dp(12), 0)
+            background = rounded(Color.rgb(246, 248, 251), 12, Color.rgb(220, 228, 237))
+        }
+        controlCard.addView(pinInput, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(12) })
+        controlCard.addView(TextView(this).apply {
+            text = "设备编号"
+            textSize = 13f
+            setTextColor(Color.rgb(76, 94, 114))
+        })
+        serialInput = EditText(this).apply {
+            setText("736202603300270")
+            isSingleLine = true
+            textSize = 16f
+            setPadding(dp(12), 0, dp(12), 0)
+            background = rounded(Color.rgb(246, 248, 251), 12, Color.rgb(220, 228, 237))
+        }
+        controlCard.addView(serialInput, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(12) })
+        startButton = styledButton("开始充电（手动）", true).apply {
+            isEnabled = false
             setOnClickListener { startChargingSequence() }
         }
-        root.addView(startButton)
+        controlCard.addView(startButton, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         autoStartCheckBox = CheckBox(this).apply {
-            text = "自动充电（先确认未插枪，再检测到插枪；首次测试请全程看守）"
+            text = "自动监测插枪并尝试启动（需手机持续连接）"
+            textSize = 14f
+            setTextColor(Color.rgb(43, 61, 81))
             isChecked = false
             setOnCheckedChangeListener { _, checked ->
                 autoStartEnabled = checked
@@ -250,23 +375,65 @@ class MainActivity : Activity() {
                 } else log("自动充电监测已关闭")
             }
         }
-        root.addView(autoStartCheckBox)
-        val monitorRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        readStatusButton = Button(this).apply { text = "查询桩状态（55 05）"; setOnClickListener { sendStatusQuery() } }
-        handshakeQueryButton = Button(this).apply { text = "初始化握手后查询（不启动）"; setOnClickListener { startHandshakeStatusQuery() } }
-        exportButton = Button(this).apply { text = "导出通信日志"; setOnClickListener { exportLogs() } }
-        monitorRow.addView(readStatusButton, LinearLayout.LayoutParams(0, -2, 1f))
-        monitorRow.addView(handshakeQueryButton, LinearLayout.LayoutParams(0, -2, 1f))
-        monitorRow.addView(exportButton, LinearLayout.LayoutParams(0, -2, 1f))
-        root.addView(monitorRow)
-        root.addView(TextView(this).apply {
-            text = "注意：启动协议来自一次官方 App 抓包的逆向还原，尚未在本程序中实桩验证。收到 AA 07 00 只表示命令得到应答，不代表车辆已实际充电。请确认车辆已正确插枪，首次测试全程有人看守。"
-            textSize = 12f; setPadding(0, 8, 0, 8)
+        controlCard.addView(autoStartCheckBox)
+        page.addView(controlCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+
+        val toolsCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(Color.WHITE, 18, Color.rgb(225, 232, 240))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        toolsCard.addView(sectionTitle("状态诊断与日志"))
+        readStatusButton = styledButton("查询桩状态").apply { setOnClickListener { sendStatusQuery() } }
+        handshakeQueryButton = styledButton("初始化握手后查询（不启动）").apply { setOnClickListener { startHandshakeStatusQuery() } }
+        exportButton = styledButton("导出通信日志").apply { setOnClickListener { exportLogs() } }
+        toolsCard.addView(readStatusButton, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
+        toolsCard.addView(handshakeQueryButton, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
+        toolsCard.addView(exportButton, LinearLayout.LayoutParams(-1, -2))
+        page.addView(toolsCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+
+        val warningCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(Color.rgb(255, 247, 231), 16)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        warningCard.addView(TextView(this).apply {
+            text = "使用说明与安全提示"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(128, 83, 18))
         })
-        logView = TextView(this).apply { text = "通信日志："; textSize = 12f }
-        val scroll = ScrollView(this).apply { addView(logView) }
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        setContentView(root)
+        warningCard.addView(TextView(this).apply {
+            text = "本程序目前是手机蓝牙控制实验版，不会修改充电桩固件，也不是桩端永久即插即充。启动流程来自官方 App 抓包还原；收到 AA 07 00 仅表示桩端应答，不代表车辆已实际充电。首次测试请确认车辆与充电枪状态，并全程有人看守。"
+            textSize = 12f
+            setTextColor(Color.rgb(111, 83, 43))
+            setPadding(0, dp(6), 0, 0)
+        })
+        page.addView(warningCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+
+        val logCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(Color.rgb(20, 31, 45), 18)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        logCard.addView(TextView(this).apply {
+            text = "实时通信日志"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(0, 0, 0, dp(8))
+        })
+        logView = TextView(this).apply {
+            text = "等待操作…"
+            textSize = 11f
+            setTextColor(Color.rgb(205, 219, 234))
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        val logScroll = ScrollView(this).apply { addView(logView) }
+        logCard.addView(logScroll, LinearLayout.LayoutParams(-1, dp(230)))
+        page.addView(logCard, LinearLayout.LayoutParams(-1, -2))
+
+        setContentView(pageScroll)
         scanner = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter.bluetoothLeScanner
     }
 
