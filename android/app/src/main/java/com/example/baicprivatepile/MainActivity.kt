@@ -144,7 +144,15 @@ class MainActivity : Activity() {
     }
 
     private fun onRead(c: BluetoothGattCharacteristic, value: ByteArray, statusCode: Int) {
-        log("读取 " + characteristicName(c) + "（状态 " + statusCode + "）：" + value.toHexString())
+        val short = characteristicName(c)
+        if (statusCode == BluetoothGatt.GATT_SUCCESS) {
+            log("读取 " + short + " 成功（" + value.size + " 字节）：" + value.toHexString())
+            if (value.isEmpty()) log(short + " 读取成功但返回空数据；不能据此判断插枪状态")
+        } else {
+            // Android may expose a stale characteristic.value on a failed read; never interpret it.
+            log("读取 " + short + " 失败，GATT 状态码=" + statusCode + "；本次返回值作废" +
+                if (statusCode == 2) "（GATT_READ_NOT_PERMITTED）" else "")
+        }
         if (readInProgress) handler.postDelayed({ gatt?.let { readNextCharacteristic(it) } }, 180)
     }
 
