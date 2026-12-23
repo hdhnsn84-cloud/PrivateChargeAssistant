@@ -25,6 +25,7 @@ class MainActivity : Activity() {
     private lateinit var statusView: TextView
     private lateinit var logView: TextView
     private lateinit var deviceList: LinearLayout
+    private lateinit var startChargeButton: Button
 
     private fun uuid(short: String) =
         UUID.fromString("0000${short.lowercase()}-0000-1000-8000-00805f9b34fb")
@@ -63,6 +64,12 @@ class MainActivity : Activity() {
                 log("用户请求断开连接")
             }
         })
+        startChargeButton = Button(this).apply {
+            text = "手动启动充电（协议验证版）"
+            isEnabled = false
+            setOnClickListener { sendManualStart() }
+        }
+        root.addView(startChargeButton)
         root.addView(TextView(this).apply {
             text = "发现的设备（点击连接）"
             textSize = 15f
@@ -71,7 +78,7 @@ class MainActivity : Activity() {
         deviceList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(deviceList)
         root.addView(TextView(this).apply {
-            text = "FE60 特征值操作（只读/订阅，不发送控制命令）"
+            text = "FE60 特征值操作（通知与读取）"
             textSize = 15f
             setPadding(0, 14, 0, 6)
         })
@@ -106,7 +113,7 @@ class MainActivity : Activity() {
         scroll.addView(logView)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(TextView(this).apply {
-            text = "安全说明：本版本只扫描、连接、读取和订阅；不会写入 FE61，也不会启动、停止或修改充电桩。"
+            text = "说明：启动按钮按本机日志中捕获的官方 55 01 / 55 0D / 55 07 顺序发送；尚未抓到停止指令，因此不提供停止按钮。请确认车辆已连接且允许充电后再手动点击。"
             textSize = 11f
             setPadding(0, 8, 0, 0)
         })
@@ -192,6 +199,91 @@ class MainActivity : Activity() {
         } catch (e: Exception) { log("连接异常：${e.message}") }
     }
 
+    private fun wrapFrame(content: ByteArray, checksum: Int): ByteArray {
+        val out = ByteArray(content.size + 6)
+        out[0] = 0xFF.toByte()
+        out[1] = 0xFF.toByte()
+        out[2] = 0x00
+        out[3] = content.size.toByte()
+        content.copyInto(out, 4)
+        out[out.size - 2] = checksum.toByte()
+        out[out.size - 1] = 0x16
+        return out
+    }
+
+    private fun sessionFrame(command: Int): ByteArray {
+        val serial = "736202603300270".toByteArray(Charsets.US_ASCII)
+        val c = java.util.Calendar.getInstance()
+        val year = c.get(java.util.Calendar.YEAR)
+        val content = ByteArray(28)
+        var p = 0
+        content[p++] = 0x55
+        content[p++] = command.toByte()
+        "1111".toByteArray(Charsets.US_ASCII).copyInto(content, p); p += 4
+        serial.copyInto(content, p); p += serial.size
+        content[p++] = (year shr 8).toByte()
+        content[p++] = year.toByte()
+        content[p++] = (c.get(java.util.Calendar.MONTH) + 1).toByte()
+        content[p++] = c.get(java.util.Calendar.DAY_OF_MONTH).toByte()
+        content[p++] = c.get(java.util.Calendar.HOUR_OF_DAY).toByte()
+        content[p++] = c.get(java.util.Calendar.MINUTE).toByte()
+        content[p] = c.get(java.util.Calendar.SECOND).toByte()
+        val checksum = (content.sumOf { it.toInt() and 0xFF } + 0x77) and 0xFF
+        return wrapFrame(content, checksum)
+    }
+
+    private fun sendManualStart() {
+        val g = gatt ?: return log("尚未连接充电桩")
+        val characteristic = g.getService(serviceId)?.getCharacteristic(txId)
+            ?: return log("未找到 FE61 写入通道")
+        if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE == 0)
+            return log("FE61 不支持带响应写入，已停止发送")
+        startChargeButton.isEnabled = false
+        val serial = "736202603300270".toByteArray(Charsets.US_ASCII)
+        val startContent = ByteArray(25)
+        var p = 0
+        startContent[p++] = 0x55
+        startContent[p++] = 0x07
+        "1111".toByteArray(Charsets.US_ASCII).copyInto(startContent, p); p += 4
+        p += 3
+        serial.copyInto(startContent, p); p += serial.size
+        startContent[p] = 0x00
+        val packets = listOf(
+            sessionFrame(0x01),
+            sessionFrame(0x05),
+            wrapFrame(byteArrayOf(0x55, 0x0D, 0x31, 0x31, 0x31, 0x31), 0x2C),
+            sessionFrame(0x05),
+            wrapFrame(startContent, 0x32)
+        )
+        log("用户点击手动启动；准备发送日志中捕获的启动序列（FE61）")
+        Thread {
+            try {
+                packets.forEachIndexed { index, packet ->
+                    val ok = if (Build.VERSION >= 33) {
+                        g.writeCharacteristic(
+                            characteristic, packet, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                        ) == BluetoothStatusCodes.SUCCESS
+                    } else {
+                        @Suppress("DEPRECATION")
+                        run {
+                            characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                            characteristic.value = packet
+                            g.writeCharacteristic(characteristic)
+                        }
+                    }
+                    log("发送第 ${index + 1}/${packets.size} 帧：提交=$ok 数据=${bytes(packet)}")
+                    if (!ok) throw IllegalStateException("第 ${index + 1} 帧提交失败")
+                    Thread.sleep(450)
+                }
+                log("启动序列已提交；请观察 FE62 返回的 AA 07 回复及充电状态通知")
+            } catch (e: Exception) {
+                log("启动序列发送失败：${e.message}")
+            } finally {
+                runOnUiThread { startChargeButton.isEnabled = true }
+            }
+        }.start()
+    }
+
     private fun subscribe(id: String) {
         val g = gatt ?: return log("尚未连接")
         val characteristic = g.getService(serviceId)?.getCharacteristic(characteristicIds[id])
@@ -263,11 +355,21 @@ class MainActivity : Activity() {
                     "FE63=${service.getCharacteristic(characteristicIds["FE63"]) != null}; " +
                     "FE64=${service.getCharacteristic(characteristicIds["FE64"]) != null}")
             }
-            runOnUiThread { statusView.text = if (service == null) "已连接，但未发现 FE60" else "已连接北汽 FE60（诊断模式）" }
+            runOnUiThread {
+                statusView.text = if (service == null) "已连接，但未发现 FE60" else "已连接北汽 FE60"
+                startChargeButton.isEnabled = service?.getCharacteristic(txId) != null
+            }
+            if (service?.getCharacteristic(characteristicIds["FE62"]) != null) subscribe("FE62")
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             log("描述符写入完成：${descriptor.characteristic.uuid} CCCD status=$status")
+        }
+
+        override fun onCharacteristicWrite(
+            g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int
+        ) {
+            log("写入回调：${characteristic.uuid} status=$status")
         }
 
         @Deprecated("Deprecated in Android 13")
