@@ -180,12 +180,12 @@ fun AssistantScreen() {
         devices.clear()
         services = emptyList()
         characteristics = emptyMap()
-        status = "正在定向扫描北汽桩（30 秒）"
+        status = "正在扫描附近所有 BLE 设备（30 秒），不限制 MAC 地址"
         scanning = true
         try {
             val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES).setReportDelay(0L).build()
-            val filter = ScanFilter.Builder().setDeviceAddress("EC:30:8E:89:5E:0C").build()
-            scanner.startScan(listOf(filter), settings, scanCallback)
+            // 不使用固定 MAC 过滤：设备可能使用随机广播地址。
+            scanner.startScan(null, settings, scanCallback)
             handler.postDelayed({ if (scanning) { stopScan(); status = "扫描结束，发现 ${devices.size} 个设备" } }, 30000)
         } catch (_: SecurityException) { scanning = false; status = "蓝牙权限不足" }
         catch (e: Exception) { scanning = false; status = "启动扫描失败：${e.message ?: "未知错误"}" }
@@ -240,13 +240,13 @@ fun AssistantScreen() {
     MaterialTheme {
         Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Text("私桩自动充电助手", style = MaterialTheme.typography.headlineSmall)
-            Text("北汽 BJA12B3 · FE60 协议诊断版 0.5.0")
+            Text("北汽 BJA12B3 · 全量扫描修正版 0.5.1")
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text("检测状态", style = MaterialTheme.typography.titleMedium)
                     Text(status)
                     Text("连接设备：$connectedDevice")
-                    Text("目标 MAC：EC:30:8E:89:5E:0C", style = MaterialTheme.typography.bodySmall)
+                    Text("扫描模式：附近设备全量扫描；留意 BAIC-XD2603300270", style = MaterialTheme.typography.bodySmall)
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
