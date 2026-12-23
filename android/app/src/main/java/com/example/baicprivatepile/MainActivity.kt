@@ -5,6 +5,7 @@ import android.app.Activity
 import android.bluetooth.*
 import android.bluetooth.le.*
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -15,6 +16,10 @@ import android.provider.Settings
 import android.view.ViewGroup
 import android.widget.*
 import java.nio.charset.Charset
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.ArrayDeque
 import java.util.UUID
 
 /** BLE protocol work-in-progress. A successful AA07 acknowledgement is NOT proof that AC charging began. */
@@ -27,6 +32,12 @@ class MainActivity : Activity() {
     private var scanner: BluetoothLeScanner? = null
     private var gatt: BluetoothGatt? = null
     private var tx: BluetoothGattCharacteristic? = null
+    private val monitorCharacteristics = linkedMapOf<String, BluetoothGattCharacteristic>()
+    private val notifyQueue = ArrayDeque<BluetoothGattCharacteristic>()
+    private val pendingReadQueue = ArrayDeque<BluetoothGattCharacteristic>()
+    private var fe62NotifyReady = false
+    private var readInProgress = false
+    private val logBuffer = StringBuilder()
     private var scanning = false
     private var ready = false
     private var busy = false
@@ -38,16 +49,101 @@ class MainActivity : Activity() {
     private lateinit var startButton: Button
     private lateinit var pinInput: EditText
     private lateinit var serialInput: EditText
+    private lateinit var readStatusButton: Button
+    private lateinit var exportButton: Button
     private lateinit var deviceListView: ListView
     private lateinit var deviceAdapter: ArrayAdapter<String>
     private val deviceLabels = mutableListOf<String>()
     private val discoveredDevices = linkedMapOf<String, BluetoothDevice>()
 
     private fun log(s: String) {
+        val stamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+        val line = "$stamp  $s"
+        synchronized(logBuffer) {
+            logBuffer.append(line).append('\n')
+            if (logBuffer.length > 180_000) {
+                val cut = logBuffer.indexOf("\\n", logBuffer.length - 150_000)
+                if (cut > 0) logBuffer.delete(0, cut + 1)
+            }
+        }
         runOnUiThread {
-            logView.append("\n$s")
+            logView.append("\n$line")
             (logView.parent as? ScrollView)?.post { (logView.parent as? ScrollView)?.fullScroll(ScrollView.FOCUS_DOWN) }
         }
+    }
+
+    private fun exportLogs() {
+        val content = synchronized(logBuffer) { logBuffer.toString() }
+        if (content.isBlank()) { log("日志为空"); return }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "北汽充电桩 BLE 通信日志")
+            putExtra(Intent.EXTRA_TEXT, content)
+        }
+        startActivity(Intent.createChooser(send, "导出通信日志"))
+    }
+
+    private fun characteristicName(c: BluetoothGattCharacteristic) = c.uuid.toString().substring(4, 8).uppercase()
+
+    private fun subscribeNextCharacteristic(g: BluetoothGatt) {
+        if (notifyQueue.isEmpty()) {
+            ready = fe62NotifyReady
+            runOnUiThread {
+                status.text = if (ready) "已连接，FE62 通知已开启" else "FE62 通知未开启，不能手动启动"
+                startButton.isEnabled = ready
+            }
+            log("通知订阅队列完成；FE62=" + if (fe62NotifyReady) "已订阅" else "未订阅")
+            return
+        }
+        val c = notifyQueue.removeFirst()
+        val short = characteristicName(c)
+        try {
+            val localOk = g.setCharacteristicNotification(c, true)
+            val descriptor = c.getDescriptor(cccdUuid)
+            if (!localOk || descriptor == null) {
+                log("$short 本地订阅失败或缺少 CCCD；跳过")
+                subscribeNextCharacteristic(g); return
+            }
+            val value = if (c.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0)
+                BluetoothGattDescriptor.ENABLE_INDICATION_VALUE else BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            log("正在订阅 $short")
+            if (Build.VERSION.SDK_INT >= 33) {
+                val result = g.writeDescriptor(descriptor, value)
+                if (result != BluetoothStatusCodes.SUCCESS) {
+                    log("$short 订阅请求失败：" + result); subscribeNextCharacteristic(g)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                run {
+                    descriptor.value = value
+                    if (!g.writeDescriptor(descriptor)) {
+                        log("$short 订阅请求未提交"); subscribeNextCharacteristic(g)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            log("$short 订阅异常：" + e.message); subscribeNextCharacteristic(g)
+        }
+    }
+
+    private fun readNextCharacteristic(g: BluetoothGatt) {
+        if (pendingReadQueue.isEmpty()) {
+            readInProgress = false; log("可读状态特征读取完成"); return
+        }
+        val c = pendingReadQueue.removeFirst()
+        val short = characteristicName(c)
+        try {
+            if (!g.readCharacteristic(c)) {
+                log("$short 读取请求未提交"); handler.postDelayed({ readNextCharacteristic(g) }, 180)
+            } else log("正在读取 $short")
+        } catch (e: Exception) {
+            log("$short 读取异常：" + e.message); handler.postDelayed({ readNextCharacteristic(g) }, 180)
+        }
+    }
+
+    private fun onRead(c: BluetoothGattCharacteristic, value: ByteArray, statusCode: Int) {
+        log("读取 " + characteristicName(c) + "（状态 " + statusCode + "）：" + value.toHexString())
+        if (readInProgress) handler.postDelayed({ gatt?.let { readNextCharacteristic(it) } }, 180)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -82,6 +178,12 @@ class MainActivity : Activity() {
             setOnClickListener { startChargingSequence() }
         }
         root.addView(startButton)
+        val monitorRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        readStatusButton = Button(this).apply { text = "读取 FE63/FE64"; setOnClickListener { readStatusCharacteristics() } }
+        exportButton = Button(this).apply { text = "导出通信日志"; setOnClickListener { exportLogs() } }
+        monitorRow.addView(readStatusButton, LinearLayout.LayoutParams(0, -2, 1f))
+        monitorRow.addView(exportButton, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(monitorRow)
         root.addView(TextView(this).apply {
             text = "注意：启动协议来自一次官方 App 抓包的逆向还原，尚未在本程序中实桩验证。收到 AA 07 00 只表示命令得到应答，不代表车辆已实际充电。请确认车辆已正确插枪，首次测试全程有人看守。"
             textSize = 12f; setPadding(0, 8, 0, 8)
@@ -173,7 +275,8 @@ class MainActivity : Activity() {
         stopScan()
         val device = selected ?: return
         try {
-            ready = false; startButton.isEnabled = false
+            ready = false; fe62NotifyReady = false; startButton.isEnabled = false
+            monitorCharacteristics.clear(); notifyQueue.clear(); pendingReadQueue.clear()
             gatt?.close()
             gatt = if (Build.VERSION.SDK_INT >= 23) device.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
                    else device.connectGatt(this, false, gattCallback)
@@ -196,24 +299,39 @@ class MainActivity : Activity() {
             val service = g.getService(serviceUuid)
             if (service == null) { log("未发现 FE60 服务"); return }
             tx = service.getCharacteristic(txUuid)
-            val rx = service.getCharacteristic(notifyUuid)
-            log("发现 FE60；FE61=${tx != null}，FE62=${rx != null}")
-            if (tx == null || rx == null) { log("缺少控制或通知特征"); return }
-            g.setCharacteristicNotification(rx, true)
-            val descriptor = rx.getDescriptor(cccdUuid)
-            if (descriptor == null) { log("FE62 缺少 CCCD 描述符"); return }
-            if (Build.VERSION.SDK_INT >= 33) g.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-            else {
-                @Suppress("DEPRECATION")
-                run { descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE; g.writeDescriptor(descriptor) }
+            monitorCharacteristics.clear(); notifyQueue.clear(); fe62NotifyReady = false
+            log("发现 FE60；FE61 写入特征=" + (tx != null))
+            service.characteristics.forEach { c ->
+                val short = characteristicName(c); val p = c.properties
+                val labels = mutableListOf<String>()
+                if (p and BluetoothGattCharacteristic.PROPERTY_READ != 0) labels.add("READ")
+                if (p and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) labels.add("WRITE")
+                if (p and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) labels.add("WRITE_NO_RESPONSE")
+                if (p and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0) labels.add("NOTIFY")
+                if (p and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0) labels.add("INDICATE")
+                log("特征 $short 属性：" + labels.joinToString().ifBlank { "无" })
+                if (short in listOf("FE62", "FE63", "FE64")) {
+                    monitorCharacteristics[short] = c
+                    if (p and (BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0) notifyQueue.addLast(c)
+                }
             }
+            if (tx == null) { log("缺少 FE61 控制写入特征"); return }
+            if (notifyQueue.isEmpty()) {
+                log("FE62/FE63/FE64 均未声明通知属性；不会擅自写入状态特征")
+                ready = false; return
+            }
+            log("开始顺序订阅可通知的 FE62/FE63/FE64")
+            subscribeNextCharacteristic(g)
         }
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, statusCode: Int) {
-            if (descriptor.uuid == cccdUuid && statusCode == BluetoothGatt.GATT_SUCCESS) {
-                ready = true
-                runOnUiThread { status.text = "已连接，FE62 通知已开启"; startButton.isEnabled = true }
-                log("FE62 通知订阅成功；手动启动按钮已开放")
-            } else log("通知订阅失败：$statusCode")
+            if (descriptor.uuid == cccdUuid) {
+                val short = characteristicName(descriptor.characteristic)
+                if (statusCode == BluetoothGatt.GATT_SUCCESS) {
+                    log("$short 通知订阅成功")
+                    if (short == "FE62") fe62NotifyReady = true
+                } else log("$short 通知订阅失败：$statusCode")
+                subscribeNextCharacteristic(g)
+            }
         }
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, statusCode: Int) {
             if (characteristic.uuid == txUuid && busy) {
@@ -228,17 +346,24 @@ class MainActivity : Activity() {
         }
         @Deprecated("Deprecated in Android 13")
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-            onNotify(characteristic.value ?: byteArrayOf())
+            onNotify(characteristic.uuid, characteristic.value ?: byteArrayOf())
         }
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
-            onNotify(value)
+            onNotify(characteristic.uuid, value)
+        }
+        override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray, statusCode: Int) {
+            onRead(characteristic, value, statusCode)
+        }
+        @Deprecated("Deprecated in Android 13")
+        override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, statusCode: Int) {
+            onRead(characteristic, characteristic.value ?: byteArrayOf(), statusCode)
         }
     }
 
-    private fun onNotify(value: ByteArray) {
-        val hex = value.joinToString(" ") { "%02X".format(it) }
-        log("FE62 通知：$hex")
-        if (value.size >= 7 && value[0] == 0xFF.toByte() && value[1] == 0xFF.toByte() && value[4] == 0xAA.toByte()) {
+    private fun onNotify(uuid: UUID, value: ByteArray) {
+        val short = uuid.toString().substring(4, 8).uppercase()
+        log("$short 通知：" + value.toHexString())
+        if (uuid == notifyUuid && value.size >= 7 && value[0] == 0xFF.toByte() && value[1] == 0xFF.toByte() && value[4] == 0xAA.toByte()) {
             val command = value[5].toInt() and 0xFF
             val result = value[6].toInt() and 0xFF
             if (command == 0x07 && result == 0) log("充电桩已应答 AA 07 00；请以桩/车辆实际充电状态为准")
@@ -265,6 +390,20 @@ class MainActivity : Activity() {
     }
 
     private fun ascii(s: String) = s.toByteArray(Charset.forName("US-ASCII"))
+
+    private fun readStatusCharacteristics() {
+        val g = gatt
+        if (g == null || !ready) { log("请先连接充电桩并成功订阅 FE62"); return }
+        if (readInProgress) { log("状态读取正在进行"); return }
+        pendingReadQueue.clear()
+        listOf("FE63", "FE64").forEach { short ->
+            val c = monitorCharacteristics[short]
+            if (c != null && c.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0) pendingReadQueue.addLast(c)
+            else log("$short 不支持 READ 或未发现；跳过")
+        }
+        if (pendingReadQueue.isEmpty()) { log("FE63/FE64 没有可主动读取的特征；请观察通知"); return }
+        readInProgress = true; log("开始读取 FE63/FE64 可读状态特征"); readNextCharacteristic(g)
+    }
 
     private fun startChargingSequence() {
         if (!ready || busy || gatt == null || tx == null) return
@@ -335,6 +474,8 @@ class MainActivity : Activity() {
         runOnUiThread { startButton.isEnabled = ready }
         log("启动流程中止：$reason")
     }
+
+    private fun ByteArray.toHexString(): String = joinToString(" ") { "%02X".format(it) }
 
     override fun onDestroy() {
         stopScan(); handler.removeCallbacksAndMessages(null); gatt?.disconnect(); gatt?.close(); gatt = null
