@@ -68,7 +68,7 @@ std::vector<uint8_t> buildCommand(uint8_t command) {
 }
 
 void onNotify(NimBLERemoteCharacteristic*, uint8_t* data, size_t len, bool) {
-  if (!data || len < 10) return;
+  if (!data || len < 7) return;
   // Android APK parser verified response layout: FF FF 00 03 AA <cmd> <result> ...
   if (data[0] != 0xFF || data[1] != 0xFF || data[2] != 0x00 || data[4] != 0xAA) return;
   ackCommand = data[5]; ackResult = data[6]; ackAvailable = true;
