@@ -89,9 +89,10 @@ class ScanEvents : public NimBLEScanCallbacks {
   void onResult(const NimBLEAdvertisedDevice* d) override {
     if (!d) return;
     String n = d->getName().c_str();
-    if (d->getAddress().toString().equalsIgnoreCase(TARGET_MAC) || n == TARGET_NAME) {
-      discoveredAddress = d->getAddress().toString().c_str();
-      logLine("发现目标桩 " + discoveredAddress);
+    String addr = d->getAddress().toString().c_str();
+    if (addr.equalsIgnoreCase(TARGET_MAC) || n == TARGET_NAME) {
+      discoveredAddress = addr;
+      logLine(String("发现目标桩 ") + discoveredAddress);
       NimBLEDevice::getScan()->stop();
     }
   }
