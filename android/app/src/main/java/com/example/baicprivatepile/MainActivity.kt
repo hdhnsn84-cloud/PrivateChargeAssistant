@@ -1,6 +1,9 @@
 package com.example.baicprivatepile
 
 import android.Manifest
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.app.Activity
 import android.bluetooth.*
 import android.bluetooth.le.*
@@ -13,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.location.LocationManager
 import android.provider.Settings
+import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import java.nio.charset.Charset
