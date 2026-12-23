@@ -6,6 +6,8 @@ import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanFilter
@@ -28,6 +30,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import java.util.UUID
 
 private data class ScanItem(
     val device: BluetoothDevice,
@@ -36,6 +39,9 @@ private data class ScanItem(
     val rssi: Int,
     val serviceUuids: String
 )
+
+private val BAIC_SERVICE = UUID.fromString("0000fe60-0000-1000-8000-00805f9b34fb")
+private val CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -50,12 +56,21 @@ fun AssistantScreen() {
     val manager = remember { context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager }
     val adapter = remember { manager.adapter }
     val devices = remember { mutableStateListOf<ScanItem>() }
+    val logs = remember { mutableStateListOf<String>() }
     var scanning by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("尚未扫描") }
     var connectedDevice by remember { mutableStateOf("未连接") }
     var services by remember { mutableStateOf(listOf<String>()) }
+    var characteristics by remember { mutableStateOf<Map<String, BluetoothGattCharacteristic>>(emptyMap()) }
     var gatt by remember { mutableStateOf<BluetoothGatt?>(null) }
     val handler = remember { Handler(Looper.getMainLooper()) }
+
+    fun log(message: String) {
+        handler.post {
+            logs.add(0, message)
+            while (logs.size > 80) logs.removeAt(logs.lastIndex)
+        }
+    }
 
     fun hasScanPermission(): Boolean =
         if (Build.VERSION.SDK_INT >= 31) ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
@@ -65,8 +80,7 @@ fun AssistantScreen() {
         Build.VERSION.SDK_INT < 31 || ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        if (result.values.all { it }) status = "权限已授予，请点击扫描"
-        else status = "未获得蓝牙权限：请在系统设置中允许“附近的设备”"
+        status = if (result.values.all { it }) "权限已授予，请点击扫描" else "未获得蓝牙权限：请在系统设置中允许“附近的设备”"
     }
 
     fun requestPermissions() {
@@ -80,9 +94,7 @@ fun AssistantScreen() {
         val address = try { device.address } catch (_: SecurityException) { "地址权限不足" }
         val advertisedName = result.scanRecord?.deviceName
         val systemName = try { device.name } catch (_: SecurityException) { null }
-        val name = advertisedName?.takeIf { it.isNotBlank() }
-            ?: systemName?.takeIf { it.isNotBlank() }
-            ?: "未命名 BLE 设备"
+        val name = advertisedName?.takeIf { it.isNotBlank() } ?: systemName?.takeIf { it.isNotBlank() } ?: "未命名 BLE 设备"
         val uuids = result.scanRecord?.serviceUuids?.joinToString { it.uuid.toString() } ?: "广播未公布服务 UUID"
         val item = ScanItem(device, name, address, result.rssi, uuids)
         val index = devices.indexOfFirst { it.address == address }
@@ -91,16 +103,9 @@ fun AssistantScreen() {
 
     val scanCallback = remember {
         object : ScanCallback() {
-            override fun onScanResult(callbackType: Int, result: ScanResult) {
-                addOrUpdateResult(result)
-            }
-            override fun onBatchScanResults(results: MutableList<ScanResult>) {
-                results.forEach { addOrUpdateResult(it) }
-            }
-            override fun onScanFailed(errorCode: Int) {
-                scanning = false
-                status = "扫描失败，系统错误码：$errorCode"
-            }
+            override fun onScanResult(callbackType: Int, result: ScanResult) = addOrUpdateResult(result)
+            override fun onBatchScanResults(results: MutableList<ScanResult>) { results.forEach { addOrUpdateResult(it) } }
+            override fun onScanFailed(errorCode: Int) { scanning = false; status = "扫描失败，系统错误码：$errorCode" }
         }
     }
 
@@ -116,20 +121,48 @@ fun AssistantScreen() {
                         status = "蓝牙已断开（状态码：$statusCode）"
                         connectedDevice = "未连接"
                         services = emptyList()
+                        characteristics = emptyMap()
                     }
                 }
             }
+
             override fun onServicesDiscovered(bluetoothGatt: BluetoothGatt, statusCode: Int) {
                 handler.post {
                     if (statusCode == BluetoothGatt.GATT_SUCCESS) {
-                        services = bluetoothGatt.services.flatMap { service ->
-                            listOf("服务：${service.uuid}") + service.characteristics.map { characteristic ->
-                                "特征：${characteristic.uuid}（属性：${characteristic.properties}）"
+                        val found = mutableMapOf<String, BluetoothGattCharacteristic>()
+                        val lines = mutableListOf<String>()
+                        bluetoothGatt.services.forEach { service ->
+                            lines.add("服务：${service.uuid}")
+                            service.characteristics.forEach { characteristic ->
+                                val short = characteristic.uuid.toString().substring(4, 8).uppercase()
+                                found[short] = characteristic
+                                lines.add("特征：$short · 属性：${propertiesText(characteristic.properties)}")
                             }
                         }
-                        status = "服务读取完成，共 ${bluetoothGatt.services.size} 个服务"
+                        characteristics = found
+                        services = lines
+                        status = if (bluetoothGatt.getService(BAIC_SERVICE) != null) "已识别北汽 FE60 服务" else "服务读取完成，未发现 FE60"
+                        log("GATT 服务发现完成；特征值：${found.keys.sorted().joinToString()}")
                     } else status = "读取服务失败，状态码：$statusCode"
                 }
+            }
+
+            override fun onCharacteristicChanged(bluetoothGatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+                val value = characteristic.value ?: byteArrayOf()
+                log("通知 ${characteristic.uuid}: ${value.toHex()}")
+            }
+
+            override fun onCharacteristicRead(bluetoothGatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray, statusCode: Int) {
+                log("读取 ${characteristic.uuid}（状态 $statusCode）：${value.toHex()}")
+            }
+
+            @Suppress("DEPRECATION")
+            override fun onCharacteristicRead(bluetoothGatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, statusCode: Int) {
+                log("读取 ${characteristic.uuid}（状态 $statusCode）：${(characteristic.value ?: byteArrayOf()).toHex()}")
+            }
+
+            override fun onDescriptorWrite(bluetoothGatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, statusCode: Int) {
+                log("通知订阅 ${descriptor.characteristic.uuid}：${if (statusCode == BluetoothGatt.GATT_SUCCESS) "成功" else "失败 $statusCode"}")
             }
         }
     }
@@ -143,34 +176,19 @@ fun AssistantScreen() {
         if (!hasScanPermission() || !hasConnectPermission()) { requestPermissions(); return }
         if (adapter == null || !adapter.isEnabled) { status = "请先打开手机蓝牙"; return }
         val scanner = adapter.bluetoothLeScanner
-        if (scanner == null) { status = "手机 BLE 扫描器不可用，请确认系统蓝牙已开启"; return }
+        if (scanner == null) { status = "手机 BLE 扫描器不可用"; return }
         devices.clear()
         services = emptyList()
-        status = "正在按已确认的北汽桩 MAC 定向扫描（30 秒）"
+        characteristics = emptyMap()
+        status = "正在定向扫描北汽桩（30 秒）"
         scanning = true
         try {
-            val settings = ScanSettings.Builder()
-                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-                .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
-                .setReportDelay(0L)
-                .build()
-            val targetFilter = ScanFilter.Builder()
-                .setDeviceAddress("EC:30:8E:89:5E:0C")
-                .build()
-            scanner.startScan(listOf(targetFilter), settings, scanCallback)
-            handler.postDelayed({
-                if (scanning) {
-                    stopScan()
-                    status = "扫描结束，发现 ${devices.size} 个 BLE 设备"
-                }
-            }, 30000)
-        } catch (_: SecurityException) {
-            scanning = false
-            status = "蓝牙权限不足，请允许附近设备权限后重试"
-        } catch (e: Exception) {
-            scanning = false
-            status = "启动扫描失败：${e.message ?: "未知错误"}"
-        }
+            val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES).setReportDelay(0L).build()
+            val filter = ScanFilter.Builder().setDeviceAddress("EC:30:8E:89:5E:0C").build()
+            scanner.startScan(listOf(filter), settings, scanCallback)
+            handler.postDelayed({ if (scanning) { stopScan(); status = "扫描结束，发现 ${devices.size} 个设备" } }, 30000)
+        } catch (_: SecurityException) { scanning = false; status = "蓝牙权限不足" }
+        catch (e: Exception) { scanning = false; status = "启动扫描失败：${e.message ?: "未知错误"}" }
     }
 
     fun connect(device: BluetoothDevice) {
@@ -179,14 +197,37 @@ fun AssistantScreen() {
         try {
             gatt?.close()
             services = emptyList()
+            characteristics = emptyMap()
             connectedDevice = "正在连接"
             status = "正在建立 BLE GATT 连接"
             gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
-        } catch (_: SecurityException) {
-            status = "缺少蓝牙连接权限"
-        } catch (e: Exception) {
-            status = "连接失败：${e.message ?: "未知错误"}"
-        }
+        } catch (_: SecurityException) { status = "缺少蓝牙连接权限" }
+        catch (e: Exception) { status = "连接失败：${e.message ?: "未知错误"}" }
+    }
+
+    fun enableNotify(shortUuid: String) {
+        val connection = gatt ?: run { status = "请先连接充电桩"; return }
+        val characteristic = characteristics[shortUuid] ?: run { status = "未找到 FE$shortUuid"; return }
+        if (!hasConnectPermission()) { requestPermissions(); return }
+        try {
+            if (!connection.setCharacteristicNotification(characteristic, true)) { status = "本地通知订阅失败：$shortUuid"; return }
+            val descriptor = characteristic.getDescriptor(CCCD_UUID)
+            if (descriptor == null) { status = "$shortUuid 没有 CCCD 描述符"; return }
+            @Suppress("DEPRECATION")
+            descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            @Suppress("DEPRECATION")
+            val accepted = connection.writeDescriptor(descriptor)
+            status = if (accepted) "正在订阅 FE$shortUuid 通知" else "提交通知订阅失败：FE$shortUuid"
+        } catch (_: SecurityException) { status = "缺少蓝牙连接权限" }
+    }
+
+    fun readValue(shortUuid: String) {
+        val connection = gatt ?: run { status = "请先连接充电桩"; return }
+        val characteristic = characteristics[shortUuid] ?: run { status = "未找到 FE$shortUuid"; return }
+        if (!hasConnectPermission()) { requestPermissions(); return }
+        try {
+            status = if (connection.readCharacteristic(characteristic)) "正在读取 FE$shortUuid" else "读取请求未能提交：FE$shortUuid"
+        } catch (_: SecurityException) { status = "缺少蓝牙连接权限" }
     }
 
     DisposableEffect(Unit) {
@@ -197,39 +238,63 @@ fun AssistantScreen() {
     }
 
     MaterialTheme {
-        Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Text("私桩自动充电助手", style = MaterialTheme.typography.headlineSmall)
-            Text("BJA12B3 · 北汽定向扫描测试版 0.4.0")
+            Text("北汽 BJA12B3 · FE60 协议诊断版 0.5.0")
             Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text("检测状态", style = MaterialTheme.typography.titleMedium)
                     Text(status)
-                    Text("当前连接：$connectedDevice")
+                    Text("连接设备：$connectedDevice")
+                    Text("目标 MAC：EC:30:8E:89:5E:0C", style = MaterialTheme.typography.bodySmall)
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { startScan() }, enabled = !scanning, modifier = Modifier.weight(1f)) {
-                    Text(if (scanning) "扫描中…" else "重新扫描")
-                }
-                OutlinedButton(onClick = { stopScan(); try { gatt?.disconnect() } catch (_: SecurityException) { }; status = "已请求断开连接" }) {
-                    Text("断开")
-                }
+                Button(onClick = { startScan() }, enabled = !scanning, modifier = Modifier.weight(1f)) { Text(if (scanning) "扫描中…" else "扫描北汽充电桩") }
+                OutlinedButton(onClick = { stopScan(); try { gatt?.disconnect() } catch (_: SecurityException) { }; status = "已请求断开连接" }) { Text("断开") }
             }
-            Text("目标 MAC：EC:30:8E:89:5E:0C · 预期 GATT 服务：FFF0", style = MaterialTheme.typography.bodySmall)
-            Text("发现的 BLE 设备（点击设备进行连接）", style = MaterialTheme.typography.titleMedium)
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("发现的设备（点击连接）", style = MaterialTheme.typography.titleMedium)
+            LazyColumn(Modifier.weight(0.7f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 items(devices, key = { it.address }) { item ->
                     Card(onClick = { connect(item.device) }, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Column(Modifier.padding(10.dp)) {
                             Text(item.name, style = MaterialTheme.typography.titleSmall)
-                            Text(item.address, style = MaterialTheme.typography.bodySmall)
-                            Text("信号：${item.rssi} dBm", style = MaterialTheme.typography.bodySmall)
-                            Text("服务：${item.serviceUuids}", style = MaterialTheme.typography.bodySmall)
+                            Text(item.address + " · ${item.rssi} dBm", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
             }
-            Text("本版本优先按北汽桩 MAC 定向扫描并读取 GATT；不发送充电控制命令。", style = MaterialTheme.typography.bodySmall)
+            Text("北汽 FE60 特征值操作（仅读取/订阅，不发送控制命令）", style = MaterialTheme.typography.titleSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { enableNotify("FE62") }, modifier = Modifier.weight(1f)) { Text("订阅 FE62") }
+                OutlinedButton(onClick = { enableNotify("FE63") }, modifier = Modifier.weight(1f)) { Text("订阅 FE63") }
+                OutlinedButton(onClick = { enableNotify("FE64") }, modifier = Modifier.weight(1f)) { Text("订阅 FE64") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { readValue("FE63") }, modifier = Modifier.weight(1f)) { Text("读取 FE63") }
+                OutlinedButton(onClick = { readValue("FE64") }, modifier = Modifier.weight(1f)) { Text("读取 FE64") }
+            }
+            Text("GATT 服务与特征值", style = MaterialTheme.typography.titleSmall)
+            LazyColumn(Modifier.weight(0.8f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                items(services) { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+            Text("通信日志", style = MaterialTheme.typography.titleSmall)
+            LazyColumn(Modifier.weight(0.8f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                items(logs) { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+            Text("本版本只读取和订阅，不会启动、停止或修改充电桩设置。", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
+
+private fun propertiesText(properties: Int): String {
+    val labels = mutableListOf<String>()
+    if (properties and BluetoothGattCharacteristic.PROPERTY_READ != 0) labels.add("READ")
+    if (properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) labels.add("WRITE")
+    if (properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) labels.add("WRITE_NO_RESPONSE")
+    if (properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0) labels.add("NOTIFY")
+    if (properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0) labels.add("INDICATE")
+    return labels.joinToString().ifBlank { "未知" }
+}
+
+private fun ByteArray.toHex(): String = if (isEmpty()) "(空)" else joinToString(" ") { "%02X".format(it) }
