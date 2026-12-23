@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <Preferences.h>
+#include <WiFi.h>
 #include <time.h>
 #include <vector>
 
@@ -15,6 +16,10 @@ static const NimBLEUUID RX_UUID("0000fe62-0000-1000-8000-00805f9b34fb");
 Preferences prefs;
 String pinCode;
 String serialNo = "736202603300270";
+String wifiSsid, wifiPass;
+int tzHours = 8;
+unsigned long lastWifiAttemptMs = 0;
+bool timeWarned = false;
 NimBLEClient* client = nullptr;
 NimBLERemoteCharacteristic* txChar = nullptr;
 NimBLERemoteCharacteristic* rxChar = nullptr;
@@ -97,7 +102,6 @@ bool connectPile() {
   scan->setScanCallbacks(&scanEvents, false);
   scan->setActiveScan(true); scan->setInterval(100); scan->setWindow(80);
   logLine("扫描目标充电桩...");
-  scan->start(5, false);
   discoveredAddress = "";
   scan->start(5, false);
   if (discoveredAddress.isEmpty()) { logLine("未发现目标桩，稍后重试"); return false; }
@@ -186,9 +190,21 @@ bool startChargeOnce() {
   logLine("五帧均收到应答；AA07 00 不是实际充电成功证明，请核对桩/车辆状态");
   return true;
 }
+bool timeIsValid() {
+  struct tm t;
+  return getLocalTime(&t, 20) && (t.tm_year + 1900) >= 2025;
+}
+void beginWifiTimeSync() {
+  if (wifiSsid.isEmpty()) return;
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+  lastWifiAttemptMs = millis();
+  logLine("已启动家庭 Wi-Fi 时间同步连接；不打印 Wi-Fi 密码");
+}
 void help() {
   Serial.println("PIN=四位数字 (保存但不回显)");
-  Serial.println("SERIAL=设备编号 | AUTO=ON | AUTO=OFF | STATUS | HELP");
+  Serial.println("SERIAL=设备编号 | WIFI_SSID=名称 | WIFI_PASS=密码 | TZ_HOURS=时区偏移");
+  Serial.println("AUTO=ON | AUTO=OFF | STATUS | HELP");
 }
 void serialCommand() {
   if (!Serial.available()) return;
@@ -203,11 +219,20 @@ void serialCommand() {
     if (v.length()>=8 && v.length()<=24 && v.toInt()>0) {
       serialNo=v; prefs.putString("serial",serialNo); logLine("设备编号已保存");
     } else logLine("设备编号格式错误");
+  } else if (s.startsWith("WIFI_SSID=")) {
+    wifiSsid=s.substring(10); prefs.putString("ssid",wifiSsid); beginWifiTimeSync();
+  } else if (s.startsWith("WIFI_PASS=")) {
+    wifiPass=s.substring(10); prefs.putString("wifi",wifiPass); beginWifiTimeSync();
+  } else if (s.startsWith("TZ_HOURS=")) {
+    int v=s.substring(9).toInt();
+    if (v>=-12 && v<=14) { tzHours=v; prefs.putInt("tzh",tzHours); configTime(tzHours*3600,0,"pool.ntp.org","time.google.com"); logLine("时区偏移已设置，等待 NTP 校时"); }
+    else logLine("时区偏移范围应为 -12 到 14");
   } else if (s=="AUTO=ON") { autoEnabled=true; prefs.putBool("auto",true); logLine("自动逻辑已开启"); }
   else if (s=="AUTO=OFF") { autoEnabled=false; prefs.putBool("auto",false); logLine("自动逻辑已关闭"); }
   else if (s=="STATUS") logLine(String("BLE=")+(connected?"连接":"断开")+
     " FE62="+(notifyReady?"已订阅":"未订阅")+" PIN="+(pinCode.length()==4?"已配置":"未配置")+
-    " SERIAL="+serialNo+" AUTO="+(autoEnabled?"ON":"OFF"));
+    " SERIAL="+serialNo+" WIFI="+(WiFi.status()==WL_CONNECTED?"已连接":"未连接")+
+    " TIME="+(timeIsValid()?"已同步":"未同步")+" AUTO="+(autoEnabled?"ON":"OFF"));
   else if (s=="HELP") help();
   else if (s.length()) logLine("未知命令，输入 HELP");
 }
@@ -217,6 +242,10 @@ void setup() {
   pinCode=prefs.getString("pin","");
   serialNo=prefs.getString("serial",serialNo);
   autoEnabled=prefs.getBool("auto",true);
+  wifiSsid=prefs.getString("ssid",""); wifiPass=prefs.getString("wifi","");
+  tzHours=prefs.getInt("tzh",8);
+  configTime(tzHours*3600,0,"pool.ntp.org","time.google.com");
+  if (!wifiSsid.isEmpty()) beginWifiTimeSync();
   NimBLEDevice::init("BAIC-Charge-Gateway");
   NimBLEDevice::setPower(ESP_PWR_LVL_P9);
   logLine("北汽 BJA12B3 ESP32-S3 网关启动；先配置 PIN=四位数字");
@@ -231,8 +260,17 @@ void loop() {
     delay(20); return;
   }
   if (!notifyReady) { delay(50); return; }
+  if (WiFi.status()!=WL_CONNECTED && !wifiSsid.isEmpty() && millis()-lastWifiAttemptMs>30000) {
+    WiFi.disconnect(); WiFi.begin(wifiSsid.c_str(),wifiPass.c_str()); lastWifiAttemptMs=millis();
+  }
+  if (WiFi.status()==WL_CONNECTED && !timeIsValid()) configTime(tzHours*3600,0,"pool.ntp.org","time.google.com");
   if (millis()-lastPollMs>=5000) {
     lastPollMs=millis();
+    if (!timeIsValid()) {
+      if (!timeWarned) { logLine("尚未获得有效时间；暂停 BLE 查询和启动，先配置 Wi-Fi 并等待 NTP"); timeWarned=true; }
+      return;
+    }
+    timeWarned=false;
     if (pollState() && armedByUnplugged && pluggedStableCount>=2 && !startLatchedForSession)
       startChargeOnce();
   }
