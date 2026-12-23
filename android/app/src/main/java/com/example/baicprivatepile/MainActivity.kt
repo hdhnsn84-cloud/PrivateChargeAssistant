@@ -61,7 +61,7 @@ class MainActivity : Activity() {
     private lateinit var scanButton: Button
     private lateinit var connectButton: Button
     private lateinit var startButton: Button
-    private lateinit var pinInput: EditText
+    private val chargerPin = "1111"
     private lateinit var serialInput: EditText
     private lateinit var readStatusButton: Button
     private lateinit var handshakeQueryButton: Button
@@ -229,8 +229,10 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 日志视图先初始化，避免用户未打开设置页就扫描时触发未初始化异常。
+        logView = TextView(this)
 
-        // 主界面只保留充电桩连接状态、实际充电状态和手动启动按钮。
+        // 主界面显示桩状态、手动启动，以及扫描/选择/连接充电桩入口。
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(20), dp(18), dp(24))
@@ -300,55 +302,46 @@ class MainActivity : Activity() {
         }
         page.addView(startButton, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
 
+        // 扫描与连接入口放在主界面，日常使用无需进入设置。
+        scanButton = styledButton("扫描附近充电桩", true).apply {
+            setOnClickListener { ensurePermissionsAndScan() }
+        }
+        connectButton = styledButton("连接选中的设备").apply {
+            isEnabled = false
+            setOnClickListener { connectSelected() }
+        }
+        page.addView(scanButton, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(7) })
+        page.addView(connectButton, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        page.addView(TextView(this).apply {
+            text = "附近蓝牙设备 · 点击设备后连接"
+            textSize = 13f
+            setTextColor(Color.rgb(105, 121, 139))
+        })
+        deviceAdapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, deviceLabels)
+        deviceListView = ListView(this).apply {
+            adapter = deviceAdapter
+            divider = null
+            setOnItemClickListener { _, _, position, _ ->
+                val key = discoveredDevices.keys.elementAtOrNull(position)
+                selected = key?.let { discoveredDevices[it] }
+                connectButton.isEnabled = selected != null
+                selected?.let { status.text = "已选择设备：" + it.address }
+            }
+        }
+        page.addView(deviceListView, LinearLayout.LayoutParams(-1, dp(118)).apply { bottomMargin = dp(14) })
+
         val settingsButton = styledButton("设置与诊断").apply {
             setOnClickListener {
                 val settingsContent = LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(16), dp(8), dp(16), dp(16))
                 }
-                settingsContent.addView(sectionTitle("蓝牙连接"))
-                scanButton = styledButton("扫描附近充电桩", true).apply {
-                    setOnClickListener { ensurePermissionsAndScan() }
-                }
-                connectButton = styledButton("连接选中的设备").apply {
-                    isEnabled = false
-                    setOnClickListener { connectSelected() }
-                }
-                settingsContent.addView(scanButton, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-                settingsContent.addView(connectButton, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+                settingsContent.addView(sectionTitle("设备参数（已预设）"))
                 settingsContent.addView(TextView(this@MainActivity).apply {
-                    text = "附近蓝牙设备 · 点击设备后连接"
-                    textSize = 13f
-                    setTextColor(Color.rgb(105, 121, 139))
-                })
-                deviceAdapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_list_item_1, deviceLabels)
-                deviceListView = ListView(this@MainActivity).apply {
-                    adapter = deviceAdapter
-                    divider = null
-                    setOnItemClickListener { _, _, position, _ ->
-                        val key = discoveredDevices.keys.elementAtOrNull(position)
-                        selected = key?.let { discoveredDevices[it] }
-                        connectButton.isEnabled = selected != null
-                        selected?.let { status.text = "已选择设备：" + it.address }
-                    }
-                }
-                settingsContent.addView(deviceListView, LinearLayout.LayoutParams(-1, dp(145)).apply { bottomMargin = dp(14) })
-
-                settingsContent.addView(sectionTitle("设备参数"))
-                settingsContent.addView(TextView(this@MainActivity).apply {
-                    text = "充电桩口令（4 位数字）"
+                    text = "充电桩口令已在程序中预设，无需输入或保存。"
                     textSize = 13f
                     setTextColor(Color.rgb(76, 94, 114))
                 })
-                pinInput = EditText(this@MainActivity).apply {
-                    hint = "输入充电桩口令"
-                    inputType = 2
-                    isSingleLine = true
-                    textSize = 16f
-                    setPadding(dp(12), 0, dp(12), 0)
-                    background = rounded(Color.rgb(246, 248, 251), 12, Color.rgb(220, 228, 237))
-                }
-                settingsContent.addView(pinInput, LinearLayout.LayoutParams(-1, dp(50)).apply { bottomMargin = dp(10) })
                 settingsContent.addView(TextView(this@MainActivity).apply {
                     text = "设备编号"
                     textSize = 13f
@@ -730,7 +723,7 @@ class MainActivity : Activity() {
             log("请先连接并订阅 FE62；当前有其他 BLE 流程进行中")
             return
         }
-        val pin = pinInput.text.toString().trim()
+        val pin = chargerPin
         val serial = serialInput.text.toString().trim()
         if (pin.length != 4 || !pin.all { it.isDigit() }) { log("初始化握手需要填写 4 位数字口令"); return }
         if (serial.isEmpty() || !serial.all { it.isDigit() }) { log("设备编号格式不正确"); return }
