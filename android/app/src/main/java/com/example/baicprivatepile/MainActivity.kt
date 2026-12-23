@@ -52,7 +52,8 @@ class MainActivity : Activity() {
     private var busy = false
     private var selected: BluetoothDevice? = null
     private lateinit var status: TextView
-    private lateinit var logView: TextView
+    private lateinit var chargeStateView: TextView
+    private lateinit var logView
     private lateinit var scanButton: Button
     private lateinit var connectButton: Button
     private lateinit var startButton: Button
@@ -200,6 +201,12 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply { text = "北汽私桩助手 · 手动控制实验版"; textSize = 23f })
         status = TextView(this).apply { text = "未连接"; textSize = 16f; setPadding(0, 12, 0, 12) }
         root.addView(status)
+        chargeStateView = TextView(this).apply {
+            text = "充电状态：等待读取"
+            textSize = 18f
+            setPadding(0, 0, 0, 12)
+        }
+        root.addView(chargeStateView)
         scanButton = Button(this).apply { text = "扫描附近充电桩"; setOnClickListener { ensurePermissionsAndScan() } }
         connectButton = Button(this).apply { text = "连接选中的设备"; isEnabled = false; setOnClickListener { connectSelected() } }
         root.addView(scanButton); root.addView(connectButton)
@@ -360,7 +367,11 @@ class MainActivity : Activity() {
                 ready = false; busy = false
                 handler.removeCallbacks(autoPollRunnable)
                 log("GATT 已断开（状态码 $statusCode）"); g.close(); if (gatt === g) gatt = null
-                runOnUiThread { status.text = "未连接"; startButton.isEnabled = false }
+                runOnUiThread {
+                    status.text = "未连接"
+                    chargeStateView.text = "充电状态：设备未连接"
+                    startButton.isEnabled = false
+                }
             }
         }
         override fun onServicesDiscovered(g: BluetoothGatt, statusCode: Int) {
@@ -457,12 +468,13 @@ class MainActivity : Activity() {
                 finishDiagnosticHandshakeIfReady()
             }
             if (command == 0x05 && value.size >= 10) {
-                // The AA05 frame is delivered as multiple FE62 notifications. The first
-                // fragment contains the header and early status bytes; do not wait for
-                // the full 111-byte reassembly here. Byte offset 9 is the observed
-                // plug-state candidate (00 unplugged / 01 plugged), still diagnostic only.
+                // AA05 first fragment: offsets 8 and 9 are retained for diagnostics.
+                // Offset 9 values 00/01 were verified against unplugged/plugged;
+                // 02 was observed while the user's vehicle was actually charging.
+                val stateByte8 = value[8].toInt() and 0xFF
                 val candidate = value[9].toInt() and 0xFF
-                log("AA05 插枪状态字段（帧偏移 9）=" + "%02X".format(candidate))
+                log("AA05 状态字段：偏移8=" + "%02X".format(stateByte8) + "，偏移9=" + "%02X".format(candidate))
+                updateChargeState(candidate)
                 statusQueryPending = false
                 handler.removeCallbacks(statusQueryTimeout)
                 if (autoStartEnabled) {
@@ -508,6 +520,17 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    private fun updateChargeState(stateCode: Int) {
+        val display = when (stateCode) {
+            0x00 -> "充电状态：未插枪"
+            0x01 -> "充电状态：已插枪，尚未确认充电"
+            0x02 -> "充电状态：充电中（本设备实测对应值）"
+            else -> "充电状态：未知状态 0x%02X".format(stateCode)
+        }
+        runOnUiThread { chargeStateView.text = display }
+        log(display)
     }
 
     // Captured wire format: FF FF 00 <payload length> <payload> <(length+payload sum) mod 256> 16
