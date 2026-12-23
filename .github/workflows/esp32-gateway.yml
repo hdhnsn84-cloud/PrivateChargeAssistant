@@ -1,0 +1,27 @@
+name: ESP32-S3 Gateway Firmware
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ esp32-s3-gateway ]
+    paths:
+      - "firmware/esp32-s3/**"
+      - ".github/workflows/esp32-gateway.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install PlatformIO
+        run: pip install platformio
+      - name: Build ESP32-S3 firmware
+        run: pio run -d firmware/esp32-s3 -e esp32-s3-devkitc-1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BAIC-ESP32-S3-firmware
+          path: firmware/esp32-s3/.pio/build/esp32-s3-devkitc-1/firmware.bin
+          if-no-files-found: error
