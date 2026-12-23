@@ -54,10 +54,10 @@ class MainActivity : Activity() {
         connectButton = Button(this).apply { text = "连接选中的设备"; isEnabled = false; setOnClickListener { connectSelected() } }
         root.addView(scanButton); root.addView(connectButton)
         root.addView(TextView(this).apply { text = "充电桩口令（不会预填抓包中的口令）" })
-        pinInput = EditText(this).apply { hint = "输入充电桩口令"; inputType = 2; singleLine = true }
+        pinInput = EditText(this).apply { hint = "输入充电桩口令"; inputType = 2; isSingleLine = true }
         root.addView(pinInput)
         root.addView(TextView(this).apply { text = "设备编号" })
-        serialInput = EditText(this).apply { setText("736202603300270"); singleLine = true }
+        serialInput = EditText(this).apply { setText("736202603300270"); isSingleLine = true }
         root.addView(serialInput)
         startButton = Button(this).apply {
             text = "开始充电（实验）"; isEnabled = false
