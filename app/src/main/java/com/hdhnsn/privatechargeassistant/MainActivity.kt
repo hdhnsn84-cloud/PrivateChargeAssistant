@@ -8,6 +8,7 @@ import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
@@ -145,7 +146,7 @@ fun AssistantScreen() {
         if (scanner == null) { status = "手机 BLE 扫描器不可用，请确认系统蓝牙已开启"; return }
         devices.clear()
         services = emptyList()
-        status = "正在进行 BLE 低延迟扫描（30 秒）"
+        status = "正在按已确认的北汽桩 MAC 定向扫描（30 秒）"
         scanning = true
         try {
             val settings = ScanSettings.Builder()
@@ -153,7 +154,10 @@ fun AssistantScreen() {
                 .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
                 .setReportDelay(0L)
                 .build()
-            scanner.startScan(null, settings, scanCallback)
+            val targetFilter = ScanFilter.Builder()
+                .setDeviceAddress("EC:30:8E:89:5E:0C")
+                .build()
+            scanner.startScan(listOf(targetFilter), settings, scanCallback)
             handler.postDelayed({
                 if (scanning) {
                     stopScan()
@@ -195,7 +199,7 @@ fun AssistantScreen() {
     MaterialTheme {
         Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("私桩自动充电助手", style = MaterialTheme.typography.headlineSmall)
-            Text("BJA12B3 · BLE 兼容扫描版 0.3.0")
+            Text("BJA12B3 · 北汽定向扫描测试版 0.4.0")
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("检测状态", style = MaterialTheme.typography.titleMedium)
@@ -211,6 +215,7 @@ fun AssistantScreen() {
                     Text("断开")
                 }
             }
+            Text("目标 MAC：EC:30:8E:89:5E:0C · 预期 GATT 服务：FFF0", style = MaterialTheme.typography.bodySmall)
             Text("发现的 BLE 设备（点击设备进行连接）", style = MaterialTheme.typography.titleMedium)
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(devices, key = { it.address }) { item ->
@@ -224,7 +229,7 @@ fun AssistantScreen() {
                     }
                 }
             }
-            Text("本版本只扫描和读取 GATT 结构，不发送充电控制命令。", style = MaterialTheme.typography.bodySmall)
+            Text("本版本优先按北汽桩 MAC 定向扫描并读取 GATT；不发送充电控制命令。", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
