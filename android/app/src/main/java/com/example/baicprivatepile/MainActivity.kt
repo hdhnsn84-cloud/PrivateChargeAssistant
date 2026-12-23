@@ -61,10 +61,28 @@ class MainActivity : Activity() {
     private lateinit var readStatusButton: Button
     private lateinit var handshakeQueryButton: Button
     private lateinit var exportButton: Button
+    private lateinit var autoStartCheckBox: CheckBox
     private lateinit var deviceListView: ListView
     private lateinit var deviceAdapter: ArrayAdapter<String>
     private val deviceLabels = mutableListOf<String>()
     private val discoveredDevices = linkedMapOf<String, BluetoothDevice>()
+    // Opt-in only: require an observed unplugged baseline before a new plug-in transition.
+    private var autoStartEnabled = false
+    private var sawUnpluggedSinceArm = false
+    private var pluggedStableCount = 0
+    private var autoStartedThisSession = false
+    private val autoPollRunnable = Runnable {
+        if (autoStartEnabled && ready && !busy && !diagnosticHandshakePending && !statusQueryPending) {
+            startHandshakeStatusQuery()
+        } else if (autoStartEnabled && ready) {
+            handler.postDelayed(autoPollRunnable, 2000)
+        }
+    }
+    private fun scheduleAutoPoll(delayMs: Long = 5000) {
+        if (!autoStartEnabled || !ready) return
+        handler.removeCallbacks(autoPollRunnable)
+        handler.postDelayed(autoPollRunnable, delayMs)
+    }
 
     private fun log(s: String) {
         val stamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
@@ -103,6 +121,7 @@ class MainActivity : Activity() {
                 startButton.isEnabled = ready
             }
             log("通知订阅队列完成；FE62=" + if (fe62NotifyReady) "已订阅" else "未订阅")
+            if (ready && autoStartEnabled) scheduleAutoPoll(500)
             return
         }
         val c = notifyQueue.removeFirst()
@@ -196,6 +215,22 @@ class MainActivity : Activity() {
             setOnClickListener { startChargingSequence() }
         }
         root.addView(startButton)
+        autoStartCheckBox = CheckBox(this).apply {
+            text = "自动充电（先确认未插枪，再检测到插枪；首次测试请全程看守）"
+            isChecked = false
+            setOnCheckedChangeListener { _, checked ->
+                autoStartEnabled = checked
+                handler.removeCallbacks(autoPollRunnable)
+                pluggedStableCount = 0
+                sawUnpluggedSinceArm = false
+                autoStartedThisSession = false
+                if (checked) {
+                    log("自动监测已开启：必须先确认 00 未插枪，再连续两次确认 01 插枪，才执行启动流程")
+                    if (ready) scheduleAutoPoll(300) else log("请先连接充电桩")
+                } else log("自动充电监测已关闭")
+            }
+        }
+        root.addView(autoStartCheckBox)
         val monitorRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         readStatusButton = Button(this).apply { text = "查询桩状态（55 05）"; setOnClickListener { sendStatusQuery() } }
         handshakeQueryButton = Button(this).apply { text = "初始化握手后查询（不启动）"; setOnClickListener { startHandshakeStatusQuery() } }
@@ -310,6 +345,7 @@ class MainActivity : Activity() {
                 log("GATT 已连接，开始发现服务"); g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 ready = false; busy = false
+                handler.removeCallbacks(autoPollRunnable)
                 log("GATT 已断开（状态码 $statusCode）"); g.close(); if (gatt === g) gatt = null
                 runOnUiThread { status.text = "未连接"; startButton.isEnabled = false }
             }
@@ -413,9 +449,37 @@ class MainActivity : Activity() {
                 // the full 111-byte reassembly here. Byte offset 9 is the observed
                 // plug-state candidate (00 unplugged / 01 plugged), still diagnostic only.
                 val candidate = value[9].toInt() and 0xFF
-                log("AA05 插枪状态候选字段（帧偏移 9）=${"%02X".format(candidate)}；仅记录，不自动启动")
+                log("AA05 插枪状态字段（帧偏移 9）=" + "%02X".format(candidate))
                 statusQueryPending = false
                 handler.removeCallbacks(statusQueryTimeout)
+                if (autoStartEnabled) {
+                    when (candidate) {
+                        0x00 -> {
+                            sawUnpluggedSinceArm = true
+                            pluggedStableCount = 0
+                            autoStartedThisSession = false
+                            log("自动监测：确认未插枪，已布防；等待插枪")
+                        }
+                        0x01 -> {
+                            if (!sawUnpluggedSinceArm) {
+                                log("自动监测：当前已插枪，但未观察到本轮 00 未插枪基线；为防止误启动，暂不启动")
+                            } else if (!autoStartedThisSession) {
+                                pluggedStableCount++
+                                log("自动监测：插枪稳定计数 " + pluggedStableCount + "/2")
+                                if (pluggedStableCount >= 2) {
+                                    autoStartedThisSession = true
+                                    log("自动监测：检测到 00→01 且连续两次确认插枪，准备执行五帧启动流程")
+                                    handler.postDelayed({ if (autoStartEnabled && ready && !busy) startChargingSequence() }, 500)
+                                }
+                            }
+                        }
+                        else -> {
+                            pluggedStableCount = 0
+                            log("自动监测：状态值不是 00/01，保持安全等待")
+                        }
+                    }
+                    scheduleAutoPoll(5000)
+                }
             }
             if (command == 0x07 && result == 0) log("充电桩已应答 AA 07 00；请以桩/车辆实际充电状态为准")
             if (command == 0x0D) log("认证指令应答：AA 0D ${"%02X".format(result)}")
@@ -478,7 +542,7 @@ class MainActivity : Activity() {
         diagnosticHandshakePending = true
         diagnosticHandshakeWriteDone = false
         diagnosticHandshakeAckReceived = false
-        log("发送 55 01 初始化握手（只查询，不启动）：" + bytes.toHexString())
+        log("发送 55 01 初始化握手（口令和设备编号已隐藏；只查询，不启动）")
         val result = if (Build.VERSION.SDK_INT >= 33) {
             g.writeCharacteristic(characteristic, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
         } else {
@@ -521,7 +585,7 @@ class MainActivity : Activity() {
         val characteristic = tx ?: return
         val g = gatt ?: return
         statusQueryPending = true
-        log("发送单次 55 05 状态查询（不执行启动命令）：" + bytes.toHexString())
+        log("发送 55 05 状态查询（口令和设备编号已隐藏；不执行启动命令）")
         val result = if (Build.VERSION.SDK_INT >= 33) {
             g.writeCharacteristic(characteristic, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
         } else {
@@ -553,7 +617,7 @@ class MainActivity : Activity() {
         val cmd05 = frame(byteArrayOf(0x55, 0x05) + pinBytes + serialBytes + datetime)
         val cmd0D = frame(byteArrayOf(0x55, 0x0D) + pinBytes)
         val cmd07 = frame(byteArrayOf(0x55, 0x07) + pinBytes + byteArrayOf(0, 0, 0) + serialBytes + byteArrayOf(0))
-        busy = true; startButton.isEnabled = false
+        busy = true; autoStartedThisSession = true; startButton.isEnabled = false
         sequence = listOf(cmd01, cmd05, cmd0D, cmd05, cmd07)
         sequenceIndex = 0
         log("开始执行抓包还原的五帧启动流程；请勿拔枪或离开现场")
@@ -578,7 +642,7 @@ class MainActivity : Activity() {
         expectedAck = expectedAcks[sequenceIndex]
         expectedResult = expectedResults[sequenceIndex]
         writeCompleted = false; ackReceived = false; receivedResult = -1
-        log("发送第 ${sequenceIndex + 1}/${sequence.size} 帧（55 ${"%02X".format(command)}，等待 AA ${"%02X".format(expectedAck)}）：${bytes.joinToString(" ") { "%02X".format(it) }}")
+        log("发送第 ${sequenceIndex + 1}/${sequence.size} 帧（55 ${"%02X".format(command)}，等待 AA ${"%02X".format(expectedAck)}；数据字段已隐藏）")
         val g = gatt ?: return failSequence("蓝牙连接已断开")
         val writeStatus = if (Build.VERSION.SDK_INT >= 33) {
             g.writeCharacteristic(characteristic, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
@@ -596,13 +660,15 @@ class MainActivity : Activity() {
         if (sequenceIndex >= sequence.size) {
             busy = false
             runOnUiThread { startButton.isEnabled = ready }
-            log("五帧命令均收到对应 FE62 应答。AA 07 00 仅代表桩端确认命令；仍需观察 AA 05 状态及车辆实际充电状态。")
+            log("五帧命令均收到对应 FE62 应答。AA 07 00 仅代表桩端确认命令；仍需观察车辆实际充电状态。")
+            if (autoStartEnabled) scheduleAutoPoll(5000)
         } else handler.postDelayed({ sendNextFrame() }, 250)
     }
 
     private fun failSequence(reason: String) {
         handler.removeCallbacks(ackTimeout)
         busy = false
+        if (autoStartEnabled) scheduleAutoPoll(5000)
         runOnUiThread { startButton.isEnabled = ready }
         log("启动流程中止：$reason")
     }
