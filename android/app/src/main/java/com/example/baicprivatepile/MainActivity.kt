@@ -71,11 +71,13 @@ class MainActivity : Activity() {
     private var sawUnpluggedSinceArm = false
     private var pluggedStableCount = 0
     private var autoStartedThisSession = false
-    private val autoPollRunnable = Runnable {
-        if (autoStartEnabled && ready && !busy && !diagnosticHandshakePending && !statusQueryPending) {
-            startHandshakeStatusQuery()
-        } else if (autoStartEnabled && ready) {
-            handler.postDelayed(autoPollRunnable, 2000)
+    private val autoPollRunnable = object : Runnable {
+        override fun run() {
+            if (autoStartEnabled && ready && !busy && !diagnosticHandshakePending && !statusQueryPending) {
+                startHandshakeStatusQuery()
+            } else if (autoStartEnabled && ready) {
+                handler.postDelayed(this, 2000)
+            }
         }
     }
     private fun scheduleAutoPoll(delayMs: Long = 5000) {
