@@ -38,6 +38,13 @@ class MainActivity : Activity() {
     private var fe62NotifyReady = false
     private var readInProgress = false
     private var statusQueryPending = false
+    private var diagnosticHandshakePending = false
+    private var diagnosticHandshakeWriteDone = false
+    private var diagnosticHandshakeAckReceived = false
+    private val diagnosticHandshakeTimeout = Runnable {
+        diagnosticHandshakePending = false
+        log("等待 AA01 初始化应答超时；未发送 55 05，也未执行启动命令")
+    }
     private val statusQueryTimeout = Runnable { statusQueryPending = false; log("等待 AA05 状态响应超时；未执行启动命令") }
     private val logBuffer = StringBuilder()
     private var scanning = false
@@ -52,6 +59,7 @@ class MainActivity : Activity() {
     private lateinit var pinInput: EditText
     private lateinit var serialInput: EditText
     private lateinit var readStatusButton: Button
+    private lateinit var handshakeQueryButton: Button
     private lateinit var exportButton: Button
     private lateinit var deviceListView: ListView
     private lateinit var deviceAdapter: ArrayAdapter<String>
@@ -190,8 +198,10 @@ class MainActivity : Activity() {
         root.addView(startButton)
         val monitorRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         readStatusButton = Button(this).apply { text = "查询桩状态（55 05）"; setOnClickListener { sendStatusQuery() } }
+        handshakeQueryButton = Button(this).apply { text = "初始化握手后查询（不启动）"; setOnClickListener { startHandshakeStatusQuery() } }
         exportButton = Button(this).apply { text = "导出通信日志"; setOnClickListener { exportLogs() } }
         monitorRow.addView(readStatusButton, LinearLayout.LayoutParams(0, -2, 1f))
+        monitorRow.addView(handshakeQueryButton, LinearLayout.LayoutParams(0, -2, 1f))
         monitorRow.addView(exportButton, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(monitorRow)
         root.addView(TextView(this).apply {
@@ -344,6 +354,17 @@ class MainActivity : Activity() {
             }
         }
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, statusCode: Int) {
+            if (characteristic.uuid == txUuid && diagnosticHandshakePending) {
+                if (statusCode == BluetoothGatt.GATT_SUCCESS) {
+                    diagnosticHandshakeWriteDone = true
+                    log("55 01 初始化帧写入成功，等待 AA01 应答")
+                    finishDiagnosticHandshakeIfReady()
+                } else {
+                    diagnosticHandshakePending = false
+                    handler.removeCallbacks(diagnosticHandshakeTimeout)
+                    log("55 01 初始化帧写入失败：" + statusCode + "；未继续查询")
+                }
+            }
             if (characteristic.uuid == txUuid && statusQueryPending) {
                 statusQueryPending = false
                 handler.removeCallbacks(statusQueryTimeout)
@@ -381,6 +402,11 @@ class MainActivity : Activity() {
         if (uuid == notifyUuid && value.size >= 7 && value[0] == 0xFF.toByte() && value[1] == 0xFF.toByte() && value[4] == 0xAA.toByte()) {
             val command = value[5].toInt() and 0xFF
             val result = value[6].toInt() and 0xFF
+            if (command == 0x01 && diagnosticHandshakePending) {
+                diagnosticHandshakeAckReceived = true
+                log("收到 AA01 初始化应答")
+                finishDiagnosticHandshakeIfReady()
+            }
             if (command == 0x05 && value.size == 111) {
                 log("AA05 候选字段（帧偏移 8/9）=" + "%02X %02X".format(value[8].toInt() and 0xFF, value[9].toInt() and 0xFF) + "；含义待插拔对照确认")
                 statusQueryPending = false
@@ -423,6 +449,52 @@ class MainActivity : Activity() {
         }
         if (pendingReadQueue.isEmpty()) { log("FE63/FE64 没有可主动读取的特征；请观察通知"); return }
         readInProgress = true; log("开始读取 FE63/FE64 可读状态特征"); readNextCharacteristic(g)
+    }
+
+    // Diagnostic-only path: send the captured 55 01 initialization frame, wait for AA01,
+    // then issue the existing one-shot 55 05 query. It deliberately never sends 55 07.
+    private fun startHandshakeStatusQuery() {
+        if (!ready || busy || diagnosticHandshakePending || statusQueryPending || gatt == null || tx == null) {
+            log("请先连接并订阅 FE62；当前有其他 BLE 流程进行中")
+            return
+        }
+        val pin = pinInput.text.toString().trim()
+        val serial = serialInput.text.toString().trim()
+        if (pin.length != 4 || !pin.all { it.isDigit() }) { log("初始化握手需要填写 4 位数字口令"); return }
+        if (serial.isEmpty() || !serial.all { it.isDigit() }) { log("设备编号格式不正确"); return }
+        val now = java.util.Calendar.getInstance()
+        val year = now.get(java.util.Calendar.YEAR)
+        val datetime = byteArrayOf((year shr 8).toByte(), year.toByte(),
+            (now.get(java.util.Calendar.MONTH) + 1).toByte(), now.get(java.util.Calendar.DAY_OF_MONTH).toByte(),
+            now.get(java.util.Calendar.HOUR_OF_DAY).toByte(), now.get(java.util.Calendar.MINUTE).toByte(), now.get(java.util.Calendar.SECOND).toByte())
+        val bytes = frame(byteArrayOf(0x55, 0x01) + ascii(pin) + ascii(serial) + datetime)
+        val characteristic = tx ?: return
+        val g = gatt ?: return
+        diagnosticHandshakePending = true
+        diagnosticHandshakeWriteDone = false
+        diagnosticHandshakeAckReceived = false
+        log("发送 55 01 初始化握手（只查询，不启动）：" + bytes.toHexString())
+        val result = if (Build.VERSION.SDK_INT >= 33) {
+            g.writeCharacteristic(characteristic, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+        } else {
+            @Suppress("DEPRECATION")
+            run { characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT; characteristic.value = bytes; if (g.writeCharacteristic(characteristic)) BluetoothStatusCodes.SUCCESS else BluetoothStatusCodes.ERROR_UNKNOWN }
+        }
+        if (result != BluetoothStatusCodes.SUCCESS) {
+            diagnosticHandshakePending = false
+            log("55 01 初始化握手写入未提交：" + result)
+        } else {
+            handler.removeCallbacks(diagnosticHandshakeTimeout)
+            handler.postDelayed(diagnosticHandshakeTimeout, 5000)
+        }
+    }
+
+    private fun finishDiagnosticHandshakeIfReady() {
+        if (!diagnosticHandshakePending || !diagnosticHandshakeWriteDone || !diagnosticHandshakeAckReceived) return
+        diagnosticHandshakePending = false
+        handler.removeCallbacks(diagnosticHandshakeTimeout)
+        log("55 01 / AA01 握手完成；准备发送单次 55 05 状态查询，不执行启动命令")
+        handler.postDelayed({ sendStatusQuery() }, 300)
     }
 
     // One-shot status poll observed in the official app capture; does not start charging.
@@ -533,7 +605,7 @@ class MainActivity : Activity() {
     private fun ByteArray.toHexString(): String = joinToString(" ") { "%02X".format(it) }
 
     override fun onDestroy() {
-        stopScan(); handler.removeCallbacksAndMessages(null); gatt?.disconnect(); gatt?.close(); gatt = null
+        stopScan(); handler.removeCallbacksAndMessages(null); diagnosticHandshakePending = false; gatt?.disconnect(); gatt?.close(); gatt = null
         super.onDestroy()
     }
 }
