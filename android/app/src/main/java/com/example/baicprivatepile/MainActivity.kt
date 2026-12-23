@@ -71,6 +71,15 @@ class MainActivity : Activity() {
     private var sawUnpluggedSinceArm = false
     private var pluggedStableCount = 0
     private var autoStartedThisSession = false
+    private var autoStartPending = false
+    private val autoStartRunnable = Runnable {
+        autoStartPending = false
+        if (autoStartEnabled && ready && !busy && !autoStartedThisSession) {
+            autoStartedThisSession = true
+            log("自动启动最终检查通过；本次插枪会话已锁定，禁止重复启动")
+            startChargingSequence(automatic = true)
+        } else log("自动启动任务已取消或条件不满足；未发送启动帧")
+    }
     private val autoPollRunnable = object : Runnable {
         override fun run() {
             if (autoStartEnabled && ready && !busy && !diagnosticHandshakePending && !statusQueryPending) {
@@ -226,6 +235,8 @@ class MainActivity : Activity() {
                 pluggedStableCount = 0
                 sawUnpluggedSinceArm = false
                 autoStartedThisSession = false
+                autoStartPending = false
+                handler.removeCallbacks(autoStartRunnable)
                 if (checked) {
                     log("自动监测已开启：必须先确认 00 未插枪，再连续两次确认 01 插枪，才执行启动流程")
                     if (ready) scheduleAutoPoll(300) else log("请先连接充电桩")
@@ -459,7 +470,7 @@ class MainActivity : Activity() {
                         0x00 -> {
                             sawUnpluggedSinceArm = true
                             pluggedStableCount = 0
-                            autoStartedThisSession = false
+                            if (!busy && !autoStartPending) autoStartedThisSession = false
                             log("自动监测：确认未插枪，已布防；等待插枪")
                         }
                         0x01 -> {
@@ -469,9 +480,10 @@ class MainActivity : Activity() {
                                 pluggedStableCount++
                                 log("自动监测：插枪稳定计数 " + pluggedStableCount + "/2")
                                 if (pluggedStableCount >= 2) {
-                                    autoStartedThisSession = true
-                                    log("自动监测：检测到 00→01 且连续两次确认插枪，准备执行五帧启动流程")
-                                    handler.postDelayed({ if (autoStartEnabled && ready && !busy) startChargingSequence() }, 500)
+                                    autoStartPending = true
+                                    log("自动监测：检测到 00→01 且连续两次确认插枪，准备执行一次启动流程")
+                                    handler.removeCallbacks(autoStartRunnable)
+                                    handler.postDelayed(autoStartRunnable, 500)
                                 }
                             }
                         }
@@ -603,8 +615,16 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun startChargingSequence() {
-        if (!ready || busy || gatt == null || tx == null) return
+    private fun startChargingSequence(automatic: Boolean = false) {
+        if (!ready || busy || gatt == null || tx == null) {
+            if (automatic) log("自动启动取消：蓝牙未就绪或已有流程执行")
+            return
+        }
+        if (automatic && (!autoStartEnabled || !autoStartedThisSession)) {
+            log("自动启动取消：自动开关已关闭或本次插枪会话无效")
+            return
+        }
+        autoStartPending = false
         val pin = pinInput.text.toString().trim()
         val serial = serialInput.text.toString().trim()
         if (pin.length != 4 || !pin.all { it in '0'..'9' }) { log("请填写 4 位数字口令"); return }
@@ -619,7 +639,9 @@ class MainActivity : Activity() {
         val cmd05 = frame(byteArrayOf(0x55, 0x05) + pinBytes + serialBytes + datetime)
         val cmd0D = frame(byteArrayOf(0x55, 0x0D) + pinBytes)
         val cmd07 = frame(byteArrayOf(0x55, 0x07) + pinBytes + byteArrayOf(0, 0, 0) + serialBytes + byteArrayOf(0))
-        busy = true; autoStartedThisSession = true; startButton.isEnabled = false
+        busy = true
+        if (!automatic) autoStartedThisSession = true
+        startButton.isEnabled = false
         sequence = listOf(cmd01, cmd05, cmd0D, cmd05, cmd07)
         sequenceIndex = 0
         log("开始执行抓包还原的五帧启动流程；请勿拔枪或离开现场")
@@ -670,6 +692,9 @@ class MainActivity : Activity() {
     private fun failSequence(reason: String) {
         handler.removeCallbacks(ackTimeout)
         busy = false
+        autoStartPending = false
+        // Keep this session latched after any start attempt, including AA07 errors/timeouts.
+        // Only a fresh, confirmed unplugged state after the sequence may re-arm auto-start.
         if (autoStartEnabled) scheduleAutoPoll(5000)
         runOnUiThread { startButton.isEnabled = ready }
         log("启动流程中止：$reason")
