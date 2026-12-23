@@ -10,6 +10,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.location.LocationManager
+import android.provider.Settings
 import android.view.ViewGroup
 import android.widget.*
 import java.nio.charset.Charset
@@ -92,7 +94,7 @@ class MainActivity : Activity() {
     }
 
     private fun requiredPermissions(): Array<String> = if (Build.VERSION.SDK_INT >= 31) arrayOf(
-        Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT
+        Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.ACCESS_FINE_LOCATION
     ) else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
 
     private fun ensurePermissionsAndScan() {
@@ -119,7 +121,11 @@ class MainActivity : Activity() {
                 log("发现设备：$name / $address RSSI=${result.rssi} dBm")
             }
         }
-        override fun onScanFailed(errorCode: Int) { log("扫描失败：$errorCode"); scanning = false }
+        override fun onBatchScanResults(results: MutableList<ScanResult>) {
+            log("批量扫描回调：${results.size} 台设备")
+            results.forEach { onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, it) }
+        }
+        override fun onScanFailed(errorCode: Int) { log("扫描失败，系统错误码：$errorCode"); scanning = false }
     }
 
     private fun startScan() {
@@ -128,6 +134,13 @@ class MainActivity : Activity() {
             val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
             if (!adapter.isEnabled) { log("手机蓝牙未开启"); return }
             scanner = adapter.bluetoothLeScanner
+            val fineGranted = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            val locationEnabled = try {
+                if (Build.VERSION.SDK_INT >= 28) getSystemService(LocationManager::class.java).isLocationEnabled
+                else Settings.Secure.getInt(contentResolver, Settings.Secure.LOCATION_MODE, 0) != 0
+            } catch (_: Exception) { false }
+            log("诊断：Android ${Build.VERSION.SDK_INT}；扫描权限=${checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED}；精确定位权限=$fineGranted；系统定位开关=$locationEnabled")
+            if (!locationEnabled) log("请打开三星手机快捷设置中的“位置/定位”后再扫描")
             if (scanner == null) { log("系统未提供 BLE 扫描器；请确认手机蓝牙已开启"); return }
             discoveredDevices.clear()
             deviceLabels.clear()
@@ -140,8 +153,13 @@ class MainActivity : Activity() {
                 .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
                 .setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT)
                 .build(), scanCallback)
-            scanning = true; log("开始全量 BLE 扫描：不按名称、MAC 或服务 UUID 过滤")
-            scanButton.postDelayed({ stopScan() }, 30000)
+            scanning = true; log("开始全量 BLE 扫描：无名称/MAC/UUID 过滤；请先完全退出北京越野 App")
+            scanButton.postDelayed({
+                val count = discoveredDevices.size
+                stopScan()
+                if (count == 0) log("扫描 30 秒未收到任何设备广播")
+                else log("扫描完成，共发现 $count 台设备")
+            }, 30000)
         } catch (e: Exception) { log("扫描异常：${e.message}") }
     }
 
