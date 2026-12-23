@@ -44,7 +44,7 @@ class MainActivity : Activity() {
             setPadding(20, 22, 20, 16)
         }
         root.addView(TextView(this).apply {
-            text = "私桩自动充电助手 0.6.0\n北汽 BJA12B3 · 蓝牙诊断版"
+            text = "私桩自动充电助手 0.7.0\n北汽 BJA12B3 · 手动启动版"
             textSize = 21f
         })
         statusView = TextView(this).apply {
@@ -335,7 +335,7 @@ class MainActivity : Activity() {
                 log("GATT 断开，状态码=$statusCode")
                 g.close()
                 if (gatt === g) gatt = null
-                runOnUiThread { statusView.text = "未连接" }
+                runOnUiThread { statusView.text = "未连接"; startChargeButton.isEnabled = false }
             } else log("连接状态变化：status=$statusCode state=$newState")
         }
 
