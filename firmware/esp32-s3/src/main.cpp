@@ -20,6 +20,7 @@ NimBLERemoteCharacteristic* txChar = nullptr;
 NimBLERemoteCharacteristic* rxChar = nullptr;
 volatile bool connected = false, notifyReady = false, ackAvailable = false, statusAvailable = false;
 volatile uint8_t ackCommand = 0, ackResult = 0, pileState = 0xFF;
+String discoveredAddress;
 bool autoEnabled = true, armedByUnplugged = false, startLatchedForSession = false;
 uint8_t pluggedStableCount = 0;
 unsigned long lastPollMs = 0, lastReconnectMs = 0;
@@ -63,12 +64,12 @@ std::vector<uint8_t> buildCommand(uint8_t command) {
 
 void onNotify(NimBLERemoteCharacteristic*, uint8_t* data, size_t len, bool) {
   if (!data || len < 10) return;
-  // Match the AA response header observed in the Android HCI/GATT logs.
-  if (data[0] != 0xFF || data[1] != 0xFF || data[4] != 0xFF ||
-      data[5] != 0xFF || data[6] != 0x00 || data[7] != 0xAA) return;
-  ackCommand = data[8]; ackResult = data[9]; ackAvailable = true;
+  // Android APK parser verified response layout: FF FF 00 03 AA <cmd> <result> ...
+  if (data[0] != 0xFF || data[1] != 0xFF || data[2] != 0x00 || data[4] != 0xAA) return;
+  ackCommand = data[5]; ackResult = data[6]; ackAvailable = true;
   if (ackCommand == 0x05 && len >= 10) {
-    // APK parser uses absolute notification offset 9 as the state candidate.
+    // The APK diagnostic parser records absolute offsets 8 and 9; offset 9
+    // is the observed state candidate (00 unplugged, 01 plugged, 02 charging).
     pileState = data[9]; statusAvailable = true;
   }
 }
@@ -84,7 +85,8 @@ class ScanEvents : public NimBLEScanCallbacks {
     if (!d) return;
     String n = d->getName().c_str();
     if (d->getAddress().toString().equalsIgnoreCase(TARGET_MAC) || n == TARGET_NAME) {
-      logLine("发现目标桩 " + d->getAddress().toString().c_str());
+      discoveredAddress = d->getAddress().toString().c_str();
+      logLine("发现目标桩 " + discoveredAddress);
       NimBLEDevice::getScan()->stop();
     }
   }
@@ -96,21 +98,13 @@ bool connectPile() {
   scan->setActiveScan(true); scan->setInterval(100); scan->setWindow(80);
   logLine("扫描目标充电桩...");
   scan->start(5, false);
-  NimBLEScanResults results = scan->getResults();
-  NimBLEAdvertisedDevice* found = nullptr;
-  for (int i=0; i<results.getCount(); ++i) {
-    const NimBLEAdvertisedDevice* d = results.getDevice(i);
-    if (d && (d->getAddress().toString().equalsIgnoreCase(TARGET_MAC) ||
-              String(d->getName().c_str()) == TARGET_NAME)) {
-      found = new NimBLEAdvertisedDevice(*d); break;
-    }
-  }
-  scan->clearResults();
-  if (!found) { logLine("未发现目标桩，稍后重试"); return false; }
+  discoveredAddress = "";
+  scan->start(5, false);
+  if (discoveredAddress.isEmpty()) { logLine("未发现目标桩，稍后重试"); return false; }
   if (client) { NimBLEDevice::deleteClient(client); client=nullptr; }
   client = NimBLEDevice::createClient();
   client->setClientCallbacks(&clientEvents, false);
-  bool ok = client->connect(found); delete found;
+  bool ok = client->connect(NimBLEAddress(discoveredAddress.c_str()));
   if (!ok) { logLine("连接失败"); return false; }
   NimBLERemoteService* service = client->getService(SERVICE_UUID);
   if (!service) { logLine("未发现 FE60 服务"); client->disconnect(); return false; }
