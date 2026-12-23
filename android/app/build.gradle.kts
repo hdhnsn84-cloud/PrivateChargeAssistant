@@ -9,8 +9,8 @@ android {
         applicationId = "com.example.baicprivatepile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.8.0-manual"
+        versionCode = 5
+        versionName = "0.9.0-monitor"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
