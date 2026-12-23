@@ -13,6 +13,7 @@ import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.location.LocationManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -72,9 +73,21 @@ fun AssistantScreen() {
         }
     }
 
-    fun hasScanPermission(): Boolean =
-        if (Build.VERSION.SDK_INT >= 31) ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
-        else ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    // Match the known-working MG-Pile scanner: check both BLE and location permission.
+    fun hasScanPermission(): Boolean {
+        val locationGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val bleGranted = Build.VERSION.SDK_INT < 31 ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+        return locationGranted && bleGranted
+    }
+
+    fun isLocationServiceEnabled(): Boolean {
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        return try {
+            if (Build.VERSION.SDK_INT >= 28) lm.isLocationEnabled
+            else lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        } catch (_: Exception) { false }
+    }
 
     fun hasConnectPermission(): Boolean =
         Build.VERSION.SDK_INT < 31 || ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
@@ -84,7 +97,8 @@ fun AssistantScreen() {
     }
 
     fun requestPermissions() {
-        val permissions = if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        val permissions = if (Build.VERSION.SDK_INT >= 31)
+            arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         permissionLauncher.launch(permissions)
     }
@@ -174,6 +188,7 @@ fun AssistantScreen() {
 
     fun startScan() {
         if (!hasScanPermission() || !hasConnectPermission()) { requestPermissions(); return }
+        if (!isLocationServiceEnabled()) { status = "请打开手机系统定位/GPS开关后再扫描"; return }
         if (adapter == null || !adapter.isEnabled) { status = "请先打开手机蓝牙"; return }
         val scanner = adapter.bluetoothLeScanner
         if (scanner == null) { status = "手机 BLE 扫描器不可用"; return }
