@@ -37,6 +37,8 @@ class MainActivity : Activity() {
     private val pendingReadQueue = ArrayDeque<BluetoothGattCharacteristic>()
     private var fe62NotifyReady = false
     private var readInProgress = false
+    private var statusQueryPending = false
+    private val statusQueryTimeout = Runnable { statusQueryPending = false; log("等待 AA05 状态响应超时；未执行启动命令") }
     private val logBuffer = StringBuilder()
     private var scanning = false
     private var ready = false
@@ -179,7 +181,7 @@ class MainActivity : Activity() {
         }
         root.addView(startButton)
         val monitorRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        readStatusButton = Button(this).apply { text = "读取 FE63/FE64"; setOnClickListener { readStatusCharacteristics() } }
+        readStatusButton = Button(this).apply { text = "查询桩状态（55 05）"; setOnClickListener { sendStatusQuery() } }
         exportButton = Button(this).apply { text = "导出通信日志"; setOnClickListener { exportLogs() } }
         monitorRow.addView(readStatusButton, LinearLayout.LayoutParams(0, -2, 1f))
         monitorRow.addView(exportButton, LinearLayout.LayoutParams(0, -2, 1f))
@@ -334,6 +336,11 @@ class MainActivity : Activity() {
             }
         }
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, statusCode: Int) {
+            if (characteristic.uuid == txUuid && statusQueryPending) {
+                statusQueryPending = false
+                handler.removeCallbacks(statusQueryTimeout)
+                if (statusCode == BluetoothGatt.GATT_SUCCESS) log("55 05 查询写入成功，等待 AA05") else log("55 05 查询写入失败：" + statusCode)
+            }
             if (characteristic.uuid == txUuid && busy) {
                 if (statusCode == BluetoothGatt.GATT_SUCCESS) {
                     writeCompleted = true
@@ -366,6 +373,11 @@ class MainActivity : Activity() {
         if (uuid == notifyUuid && value.size >= 7 && value[0] == 0xFF.toByte() && value[1] == 0xFF.toByte() && value[4] == 0xAA.toByte()) {
             val command = value[5].toInt() and 0xFF
             val result = value[6].toInt() and 0xFF
+            if (command == 0x05 && value.size == 111) {
+                log("AA05 候选字段（帧偏移 8/9）=" + "%02X %02X".format(value[8].toInt() and 0xFF, value[9].toInt() and 0xFF) + "；含义待插拔对照确认")
+                statusQueryPending = false
+                handler.removeCallbacks(statusQueryTimeout)
+            }
             if (command == 0x07 && result == 0) log("充电桩已应答 AA 07 00；请以桩/车辆实际充电状态为准")
             if (command == 0x0D) log("认证指令应答：AA 0D ${"%02X".format(result)}")
             if (busy && command == expectedAck) {
@@ -403,6 +415,41 @@ class MainActivity : Activity() {
         }
         if (pendingReadQueue.isEmpty()) { log("FE63/FE64 没有可主动读取的特征；请观察通知"); return }
         readInProgress = true; log("开始读取 FE63/FE64 可读状态特征"); readNextCharacteristic(g)
+    }
+
+    // One-shot status poll observed in the official app capture; does not start charging.
+    private fun sendStatusQuery() {
+        if (!ready || busy || statusQueryPending || gatt == null || tx == null) {
+            log("请先连接并订阅 FE62；启动流程执行时不能查询")
+            return
+        }
+        val pin = pinInput.text.toString().trim()
+        val serial = serialInput.text.toString().trim()
+        if (pin.length != 4 || !pin.all { it.isDigit() }) { log("状态查询需要填写 4 位数字口令"); return }
+        if (serial.isEmpty() || !serial.all { it.isDigit() }) { log("设备编号格式不正确"); return }
+        val now = java.util.Calendar.getInstance()
+        val year = now.get(java.util.Calendar.YEAR)
+        val datetime = byteArrayOf((year shr 8).toByte(), year.toByte(),
+            (now.get(java.util.Calendar.MONTH) + 1).toByte(), now.get(java.util.Calendar.DAY_OF_MONTH).toByte(),
+            now.get(java.util.Calendar.HOUR_OF_DAY).toByte(), now.get(java.util.Calendar.MINUTE).toByte(), now.get(java.util.Calendar.SECOND).toByte())
+        val bytes = frame(byteArrayOf(0x55, 0x05) + ascii(pin) + ascii(serial) + datetime)
+        val characteristic = tx ?: return
+        val g = gatt ?: return
+        statusQueryPending = true
+        log("发送单次 55 05 状态查询（不执行启动命令）：" + bytes.toHexString())
+        val result = if (Build.VERSION.SDK_INT >= 33) {
+            g.writeCharacteristic(characteristic, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+        } else {
+            @Suppress("DEPRECATION")
+            run { characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT; characteristic.value = bytes; if (g.writeCharacteristic(characteristic)) BluetoothStatusCodes.SUCCESS else BluetoothStatusCodes.ERROR_UNKNOWN }
+        }
+        if (result != BluetoothStatusCodes.SUCCESS) {
+            statusQueryPending = false
+            log("状态查询写入未提交：" + result)
+        } else {
+            handler.removeCallbacks(statusQueryTimeout)
+            handler.postDelayed(statusQueryTimeout, 5000)
+        }
     }
 
     private fun startChargingSequence() {
