@@ -768,7 +768,7 @@ class MainActivity : Activity() {
             log("请先连接并订阅 FE62；启动流程执行时不能查询")
             return
         }
-        val pin = pinInput.text.toString().trim()
+        val pin = chargerPin
         val serial = serialInput.text.toString().trim()
         if (pin.length != 4 || !pin.all { it.isDigit() }) { log("状态查询需要填写 4 位数字口令"); return }
         if (serial.isEmpty() || !serial.all { it.isDigit() }) { log("设备编号格式不正确"); return }
@@ -807,7 +807,7 @@ class MainActivity : Activity() {
             return
         }
         autoStartPending = false
-        val pin = pinInput.text.toString().trim()
+        val pin = chargerPin
         val serial = serialInput.text.toString().trim()
         if (pin.length != 4 || !pin.all { it in '0'..'9' }) { log("请填写 4 位数字口令"); return }
         if (serial.isEmpty() || !serial.all { it.isDigit() }) { log("设备编号格式不正确"); return }
