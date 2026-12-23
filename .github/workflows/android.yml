@@ -29,3 +29,5 @@ jobs:
           name: BAIC-Manual-Start-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+# Rebuild after BLE scan visibility fix.
