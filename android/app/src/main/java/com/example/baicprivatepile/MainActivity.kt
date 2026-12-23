@@ -62,7 +62,7 @@ class MainActivity : Activity() {
         synchronized(logBuffer) {
             logBuffer.append(line).append('\n')
             if (logBuffer.length > 180_000) {
-                val cut = logBuffer.indexOf("\\n", logBuffer.length - 150_000)
+                val cut = logBuffer.indexOf("\n", logBuffer.length - 150_000)
                 if (cut > 0) logBuffer.delete(0, cut + 1)
             }
         }
