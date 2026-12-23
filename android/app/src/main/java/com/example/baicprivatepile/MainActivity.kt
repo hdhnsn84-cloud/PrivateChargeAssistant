@@ -36,6 +36,10 @@ class MainActivity : Activity() {
     private lateinit var startButton: Button
     private lateinit var pinInput: EditText
     private lateinit var serialInput: EditText
+    private lateinit var deviceListView: ListView
+    private lateinit var deviceAdapter: ArrayAdapter<String>
+    private val deviceLabels = mutableListOf<String>()
+    private val discoveredDevices = linkedMapOf<String, BluetoothDevice>()
 
     private fun log(s: String) {
         runOnUiThread {
@@ -53,6 +57,18 @@ class MainActivity : Activity() {
         scanButton = Button(this).apply { text = "扫描附近充电桩"; setOnClickListener { ensurePermissionsAndScan() } }
         connectButton = Button(this).apply { text = "连接选中的设备"; isEnabled = false; setOnClickListener { connectSelected() } }
         root.addView(scanButton); root.addView(connectButton)
+        deviceAdapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, deviceLabels)
+        deviceListView = ListView(this).apply {
+            adapter = deviceAdapter
+            setOnItemClickListener { _, _, position, _ ->
+                val key = discoveredDevices.keys.elementAtOrNull(position)
+                selected = key?.let { discoveredDevices[it] }
+                connectButton.isEnabled = selected != null
+                selected?.let { status.text = "已选择：${it.address}" }
+            }
+        }
+        root.addView(TextView(this).apply { text = "附近蓝牙设备（点击一项选择连接）"; textSize = 14f })
+        root.addView(deviceListView, LinearLayout.LayoutParams(-1, (190 * resources.displayMetrics.density).toInt()))
         root.addView(TextView(this).apply { text = "充电桩口令（不会预填抓包中的口令）" })
         pinInput = EditText(this).apply { hint = "输入充电桩口令"; inputType = 2; isSingleLine = true }
         root.addView(pinInput)
@@ -95,10 +111,12 @@ class MainActivity : Activity() {
             val device = result.device
             val name = try { device.name ?: result.scanRecord?.deviceName ?: "未命名设备" } catch (_: SecurityException) { "蓝牙设备" }
             val address = try { device.address } catch (_: SecurityException) { "地址不可读" }
-            if (name.contains("BAIC", true) || name.contains("XD", true) || address == "EC:30:8E:89:5E:0C") {
-                selected = device
-                connectButton.isEnabled = true
-                log("发现候选设备：$name / $address RSSI=${result.rssi}")
+            val key = address
+            if (!discoveredDevices.containsKey(key)) {
+                discoveredDevices[key] = device
+                deviceLabels.add("$name  |  $address  |  RSSI ${result.rssi} dBm")
+                runOnUiThread { deviceAdapter.notifyDataSetChanged() }
+                log("发现设备：$name / $address RSSI=${result.rssi} dBm")
             }
         }
         override fun onScanFailed(errorCode: Int) { log("扫描失败：$errorCode"); scanning = false }
@@ -107,10 +125,23 @@ class MainActivity : Activity() {
     private fun startScan() {
         if (scanning) return
         try {
-            scanner = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter.bluetoothLeScanner
-            scanner?.startScan(null, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scanCallback)
-            scanning = true; log("开始扫描，筛选 BAIC / XD 设备")
-            scanButton.postDelayed({ stopScan() }, 15000)
+            val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+            if (!adapter.isEnabled) { log("手机蓝牙未开启"); return }
+            scanner = adapter.bluetoothLeScanner
+            if (scanner == null) { log("系统未提供 BLE 扫描器；请确认手机蓝牙已开启"); return }
+            discoveredDevices.clear()
+            deviceLabels.clear()
+            deviceAdapter.notifyDataSetChanged()
+            selected = null
+            connectButton.isEnabled = false
+            scanner?.startScan(null, ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+                .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+                .setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT)
+                .build(), scanCallback)
+            scanning = true; log("开始全量 BLE 扫描：不按名称、MAC 或服务 UUID 过滤")
+            scanButton.postDelayed({ stopScan() }, 30000)
         } catch (e: Exception) { log("扫描异常：${e.message}") }
     }
 
