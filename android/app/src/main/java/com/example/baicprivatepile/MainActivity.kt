@@ -407,8 +407,13 @@ class MainActivity : Activity() {
                 log("收到 AA01 初始化应答")
                 finishDiagnosticHandshakeIfReady()
             }
-            if (command == 0x05 && value.size == 111) {
-                log("AA05 候选字段（帧偏移 8/9）=" + "%02X %02X".format(value[8].toInt() and 0xFF, value[9].toInt() and 0xFF) + "；含义待插拔对照确认")
+            if (command == 0x05 && value.size >= 10) {
+                // The AA05 frame is delivered as multiple FE62 notifications. The first
+                // fragment contains the header and early status bytes; do not wait for
+                // the full 111-byte reassembly here. Byte offset 9 is the observed
+                // plug-state candidate (00 unplugged / 01 plugged), still diagnostic only.
+                val candidate = value[9].toInt() and 0xFF
+                log("AA05 插枪状态候选字段（帧偏移 9）=${"%02X".format(candidate)}；仅记录，不自动启动")
                 statusQueryPending = false
                 handler.removeCallbacks(statusQueryTimeout)
             }
